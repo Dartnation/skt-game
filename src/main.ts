@@ -10,7 +10,11 @@ if (!root) throw new Error('Mangler #app')
 let game: Game | undefined
 
 const hooks: UIHooks = {
-  newGame: () => game?.handle('new'),
+  newGame: () => {
+    const room = (document.querySelector('#start-room') as HTMLSelectElement | null)?.value
+    game?.handle('new', room)
+  },
+  startHere: (roomId: string) => game?.handle('new', roomId),
   continue: () => game?.handle('continue'),
   openLoad: () => game?.handle('openLoad'),
   openSave: () => game?.handle('openSave'),
@@ -50,20 +54,15 @@ const canvas = root.querySelector('#view') as HTMLCanvasElement | null
 
 try {
   if (!canvas) throw new Error('Mangler lærred')
+  game = new Game(canvas, ui, undefined, null)
+  game.start()
   void loadSurfacePhotos()
     .catch((err) => {
       console.warn('CC0-overflader kunne ikke indlæses. Proceduralt fallback bruges.', err)
       return null
     })
     .then((photos) => {
-      try {
-        game = new Game(canvas, ui, undefined, photos)
-        game.start()
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Ukendt fejl'
-        ui.fatal(`Spillet kunne ikke starte. ${message}`)
-        console.error(err)
-      }
+      if (photos) game?.applySurfacePhotos(photos)
     })
 } catch (err) {
   const message = err instanceof Error ? err.message : 'Ukendt fejl'

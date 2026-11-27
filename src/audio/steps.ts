@@ -108,7 +108,8 @@ export function seamlessTail(data: Float32Array, sampleRate: number, fadeSec = 0
 
 export function signalPeak(data: Float32Array): number {
   let peak = 0
-  for (let i = 0; i < data.length; i++) {
+  const step = data.length > 250000 ? Math.max(1, Math.floor(data.length / 8000)) : 1
+  for (let i = 0; i < data.length; i += step) {
     const a = Math.abs(data[i])
     if (a > peak) peak = a
   }

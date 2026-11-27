@@ -12,22 +12,27 @@ import { angDiff, applyMouseLook, rightFromYaw, type Vec3 } from '../core/math'
 import { createRng, type Rng } from '../core/rng'
 import { flashlightBanishes, pickRelocate } from '../ai/presence'
 import { canLeaveCloset, CLOSET_PASS_END, emptyCloset, enterCloset, leaveCloset, passerAlong, passerPose, stepCloset, type ClosetState } from '../horror/ClosetSequence'
+import { corpseSitAllowed } from '../horror/corpseTrigger'
 import { emptyScript, stepHallDark, stepScript } from '../horror/ScriptedEvents'
 import { advanceEpoch, createSchedule, markRecovery, offerSequences, planBeat, stepSchedule, type ScheduleState } from '../horror/Schedule'
 import { createTone, doorStartedMoving, RADIO_SOURCE, radioPulse, stepRoomTone as advanceRoomTone, type ToneState } from '../audio/roomTone'
 import { lineOfSight, overlapsSolid, selectInteract, type InteractCandidate } from '../physics/Collision'
 import { activeColliders, buildWorld, doorBlocksNav, patrolPoints, roomAt, sampleFloorY, type World } from '../world/buildWorld'
 import { buildHanged, mountCasperPortrait, mountMichaelPortrait } from '../world/casperPortrait'
+import { mountObdFrames, obdClosetBoxes, openObdFrame, resetObdFrames, stepObdFrames, type ObdFrame } from '../world/obdFrames'
+import { danceFloor, discoGateBoxes, mountLabDisco, releaseDancers, stepLabDisco, type LabDisco } from '../world/labDisco'
 import { buildDoorGhost } from '../world/doorGhost'
 import { buildLevel, type BuiltWorld } from '../world/LevelBuilder'
-import type { SurfaceSet } from '../world/photoSurfaces'
+import { applySurfacePhotos, type SurfaceSet } from '../world/photoSurfaces'
 import { EXIT_DOOR, FLOOR_Y } from '../world/data'
-import { replaceCameraFlashlightV5 } from '../world/ScannedAssetsV5'
+import { buildHandTorch } from '../render/handTorch'
+import { itemProp } from '../world/itemProps'
 import { ContainerHost } from './ContainerHost'
 import { Input } from './Input'
 import { GAMEPLAY_EDGES, inventoryKey, MODAL_KEYS, modeAction, type GameMode } from './modalInput'
 import { UI } from '../ui/UI'
 import { addItem, dropOne, hasItem, removeItem, useConsumable } from '../systems/Inventory'
+import { prepareStartRoom } from '../systems/startRoom'
 import { batteryBand, boostBattery, stepBattery } from '../systems/battery'
 import { HALL_KNOCK_DELAY, HALL_QUESTIONS, hallKnockLevel } from '../systems/hallAsk'
 import { BODY_CODE, HALL_CODE, roomDoorBlock, roomMission, roomOnwardDoor, roomSealedDoors, type RoomSnap } from '../systems/roomGates'
@@ -140,6 +145,14 @@ export class Game {
   private stairWait = -1
   private stairPlayed = false
   private stairFig: THREE.Object3D | null = null
+  private weeper: THREE.Group | null = null
+  private weepPhase: 'off' | 'cry' | 'rise' | 'walk' | 'stare' | 'back' | 'leave' | 'lurk' | 'rush' | 'stand' | 'pause' | 'again' | 'charge' | 'scream' | 'exit' | 'gone' = 'off'
+  private weepT = 0
+  private weepPath: { x: number; z: number }[] = []
+  private weepPathI = 0
+  private weepAsk = false
+  private weepSpotX = 38.6
+  private weepSpotZ = 6
   private stairLook = 0
   private stairPhase: 'wait' | 'cue' | 'run' | 'gone' = 'wait'
   private stairPath: THREE.Vector3[] = []
@@ -148,12 +161,12 @@ export class Game {
   private sheetMark: THREE.Object3D | null = null
   private sheetU = -1
   private corpseUpper: THREE.Object3D | null = null
-  private corpseLook = 0
   private corpseSit: 'off' | 'up' | 'hold' | 'down' | 'done' = 'off'
   private corpseSitT = 0
   private bodyLid: THREE.Object3D | null = null
   private bodyLidU = -1
   private bodyKeyMesh: THREE.Object3D | null = null
+  private pickupFx: { mesh: THREE.Group; t: number }[] = []
   private bodyKeyTaken = false
   private homoLetters: {
     id: string
@@ -210,8 +223,35 @@ export class Game {
   private opChasePlayed = false
   private opChaseLeft = 0
   private opChaseHard = false
+  private opFlicker = 0
+  private opFlickerTotal = 0
+  private opFlickerHold = false
+  private opFlickerElapsed = 0
+  private opGhostRetry = 0
+  private opGhostTries = 0
+  private opTubes: THREE.PointLight[] = []
+  private obdFrames: ObdFrame[] = []
+  private passedDoors = new Set<string>()
+  private obdSong = 0
+  private obdSongT = 0
+  private labDisco: LabDisco | null = null
+  private discoLive = false
+  private discoRetry = 0
+  private discoId = false
+  private discoRope = 0
+  private discoPit = -1
+  private discoCutT = -1
+  private discoFlee = false
+  private djStopLeft = 0
+  private obdRun: THREE.Group | null = null
+  private obdPath: { x: number; z: number }[] = []
+  private obdPathI = 0
+  private obdChase = -1
   private opKnocksCut = false
   private pendingSlam: { id: string; room: string; at: number } | null = null
+  private hangDoorId = ''
+  private hangCloseWait = -1
+  private corpseBed: THREE.Object3D | null = null
   private hangPhase: 'off' | 'fall' | 'hung' | 'feet' | 'stare' | 'flee' = 'off'
   private hangFlee: THREE.Vector3[] = []
   private hangFleeI = 0
@@ -238,13 +278,16 @@ export class Game {
   private doorHangBang = false
   private creakTries = 0
   private hangRunner: THREE.Group | null = null
-  private hangChase: 'off' | 'wait' | 'behind' | 'run' | 'face' | 'done' = 'off'
+  private menuMan: THREE.Group | null = null
+  private menuArms: THREE.Object3D[] = []
+  private menuLegs: THREE.Object3D[] = []
+  private menuT = 0
+  private menuPhase: 'wait' | 'open' | 'approach' | 'still' | 'leave' | 'gone' = 'wait'
+  private hangChase: 'off' | 'wait' | 'fall' | 'run' | 'done' = 'off'
   private hangPath: THREE.Vector3[] = []
   private hangPathI = 0
-  private hangAim = false
   private hangChaseT = 0
   private hangChaseSound = false
-  private hangRoared = false
   private watchDone = false
   private watchLeft = 3
   private watchMark: THREE.Group | null = null
@@ -335,6 +378,15 @@ export class Game {
     this.hallLamp.position.set(0, 2.05, 0.12)
     this.hallLamp.visible = true
     this.scene.add(this.hallLamp)
+    this.opTubes = [
+      { x: 28.2, z: 4.2 },
+      { x: 32.5, z: 8.0 },
+    ].map((at) => {
+      const lamp = new THREE.PointLight('#d7e4e8', 0, 10.5, 1.35)
+      lamp.position.set(at.x, 2.64, at.z)
+      this.scene.add(lamp)
+      return lamp
+    })
     this.atmo = new Atmosphere(this.scene, 24)
     this.scene.add(this.camera)
     this.spot = new THREE.SpotLight('#f1e4ca', 0, 21, 0.49, 0.87, 1.25)
@@ -382,12 +434,31 @@ export class Game {
     runner.body.visible = false
     this.hangRunner = runner.body
     this.scene.add(runner.body)
+    const menuMan = buildHanged()
+    menuMan.body.traverse((obj) => {
+      const mesh = obj as THREE.Mesh
+      if (mesh.geometry instanceof THREE.TorusGeometry) mesh.visible = false
+    })
+    const menuHead = menuMan.body.getObjectByName('hang-head')
+    if (menuHead) menuHead.rotation.z = 0.1
+    menuMan.body.visible = false
+    this.menuMan = menuMan.body
+    this.menuArms = ['hang-arm-l', 'hang-arm-r']
+      .map((name) => menuMan.body.getObjectByName(name))
+      .filter((arm): arm is THREE.Object3D => !!arm)
+    this.menuLegs = ['hang-leg-l', 'hang-leg-r']
+      .map((name) => menuMan.body.getObjectByName(name))
+      .filter((leg): leg is THREE.Object3D => !!leg)
+    this.scene.add(menuMan.body)
     mountCasperPortrait(this.scene)
     mountMichaelPortrait(this.scene)
+    this.obdFrames = mountObdFrames(this.scene)
+    this.labDisco = mountLabDisco(this.scene)
     this.mountClosetLamp()
     this.mountHallPuzzle()
     this.mountWallWord()
     this.mountStairFigure()
+    this.mountWeeper()
     this.mountMorgue()
     this.mountWatch()
     this.spawnCells = this.world.nav.nodes
@@ -480,7 +551,7 @@ export class Game {
         this.fpsAcc = 0
         this.fpsFrames = 0
       }
-      const cap = this.settings.fpsCap
+      const cap = this.mode === 'menu' || this.mode === 'credits' || this.mode === 'exit' ? 30 : this.settings.fpsCap
       if (cap === 30) {
         this.acc += dt
         if (this.acc >= 1 / 30) {
@@ -534,6 +605,113 @@ export class Game {
     this.atmo.update(dt, this.camera.position, new THREE.Vector3(0, 0, 1), false)
     this.tickRain(dt)
     this.tickLights(performance.now() / 1000, false)
+    this.stepMenuVisitor(dt)
+  }
+
+  /** The front-page picture: the door opens, he walks up, waits, and leaves to the right. */
+  private stepMenuVisitor(dt: number): void {
+    const man = this.menuMan
+    if (!man) return
+    const door = { x: 11.35, z: 6.02 }
+    const cam = { x: 5.2, z: 2.35 }
+    const towardX = cam.x - door.x
+    const towardZ = cam.z - door.z
+    const toward = Math.hypot(towardX, towardZ) || 1
+    const stop = { x: cam.x - (towardX / toward) * 1.85, z: cam.z - (towardZ / toward) * 1.85 }
+    const lookX = 10 - cam.x
+    const lookZ = 6 - cam.z
+    const look = Math.hypot(lookX, lookZ) || 1
+    const exit = { x: stop.x + (-lookZ / look) * 8.2, z: stop.z + (lookX / look) * 8.2 }
+    this.menuT += Math.max(0, dt)
+    if (this.menuPhase === 'wait') {
+      if (this.menuT < 6) return
+      this.menuPhase = 'open'
+      this.menuT = 0
+    }
+    if (this.menuPhase === 'open') {
+      const u = Math.min(1, this.menuT / 3.8)
+      const eased = u * u * (3 - 2 * u)
+      this.poseMenuDoor(eased)
+      if (u > 0.5) {
+        if (!man.visible) {
+          man.position.set(door.x, 1.28, door.z)
+          man.rotation.y = Math.atan2(stop.x - door.x, stop.z - door.z)
+          man.visible = true
+        }
+        this.moveMenuMan(stop, dt, 0.5)
+      }
+      if (u < 1) return
+      this.menuPhase = 'approach'
+      this.menuT = 0
+      return
+    }
+    if (this.menuPhase === 'approach') {
+      if (this.moveMenuMan(stop, dt, 0.56)) {
+        this.menuPhase = 'still'
+        this.menuT = 0
+      }
+      return
+    }
+    if (this.menuPhase === 'still') {
+      const face = Math.atan2(cam.x - man.position.x, cam.z - man.position.z)
+      man.rotation.y += angDiff(man.rotation.y, face) * Math.min(1, dt * 2)
+      this.swayMenuArms(0)
+      if (this.menuT < 2.5) return
+      this.menuPhase = 'leave'
+      this.menuT = 0
+      return
+    }
+    if (this.menuPhase === 'leave' && this.moveMenuMan(exit, dt, 0.62)) {
+      man.visible = false
+      this.menuPhase = 'gone'
+    }
+  }
+
+  private moveMenuMan(target: { x: number; z: number }, dt: number, speed: number): boolean {
+    const man = this.menuMan
+    if (!man) return true
+    const dx = target.x - man.position.x
+    const dz = target.z - man.position.z
+    const dist = Math.hypot(dx, dz)
+    if (dist < 0.08) {
+      this.swayMenuArms(0)
+      man.position.y = 1.28
+      return true
+    }
+    man.rotation.y = Math.atan2(dx, dz)
+    const step = Math.sin(this.menuT * 2.4)
+    this.swayMenuArms(step * 0.42)
+    man.position.y = 1.28 + Math.abs(step) * 0.012
+    const move = Math.min(dist, speed * Math.max(0, dt))
+    man.position.x += (dx / dist) * move
+    man.position.z += (dz / dist) * move
+    return dist - move < 0.08
+  }
+
+  private swayMenuArms(swing: number): void {
+    this.menuArms.forEach((arm, index) => {
+      arm.rotation.x = index === 0 ? swing : -swing
+    })
+    this.menuLegs.forEach((leg, index) => {
+      leg.rotation.x = index === 0 ? -swing * 0.7 : swing * 0.7
+    })
+  }
+
+  private poseMenuDoor(open: number): void {
+    this.open.set('door_rec_pat', open)
+    this.desired.set('door_rec_pat', open)
+    const pivot = this.built.doors.get('door_rec_pat')
+    if (!pivot) return
+    const base = Number.isFinite(pivot.userData.closedYaw) ? (pivot.userData.closedYaw as number) : 0
+    const swing = (pivot.userData.swing as number) || 1
+    pivot.rotation.y = base + open * 1.7 * swing
+  }
+
+  private resetMenuVisitor(): void {
+    this.menuT = 0
+    this.menuPhase = 'wait'
+    if (this.menuMan) this.menuMan.visible = false
+    this.poseMenuDoor(0)
   }
 
   private updatePlaying(dt: number): void {
@@ -546,6 +724,7 @@ export class Game {
       return
     }
     this.containers.step(dt, false)
+    this.stepPickupFx(dt)
     this.viewmodel.visible = true
     this.snap.playTime += dt
     this.snap.iFrame = Math.max(0, this.snap.iFrame - dt)
@@ -566,13 +745,8 @@ export class Game {
     const look = this.input.consumeLook()
     const watchLookLock = this.watchPhase === 'play'
     const watchLock = this.watchPhase === 'play' || this.watchPhase === 'fade' || this.watchPhase === 'creak' || this.watchPhase === 'quiet' || this.watchPhase === 'scare' || this.watchPhase === 'hold'
-    const chaseLock = this.hangAim
     const hallLock = this.hallLive && (this.passPhase === 'run' || this.passPhase === 'face')
-    if (chaseLock) {
-      this.lookSX = 0
-      this.lookSY = 0
-      this.aimAtHangRunner()
-    } else if (hallLock) {
+    if (hallLock) {
       this.lookSX = 0
       this.lookSY = 0
       this.aimAtHallMonster()
@@ -618,11 +792,13 @@ export class Game {
 
     const cols = activeColliders(this.world, this.unlocked, this.open)
     cols.push({ id: 'morgue-bed', minX: 39.05, maxX: 41.4, minY: 0, maxY: 1.2, minZ: 7.02, maxZ: 8.1 })
+    cols.push(...obdClosetBoxes())
+    if (this.discoRope < 0.65 && !danceFloor(this.sim.x, this.sim.z, this.sim.y)) cols.push(...discoGateBoxes())
     if (!this.hiding) {
       const before = this.sim.grounded
       const px = this.sim.x
       const pz = this.sim.z
-      this.sim = simulatePlayer(this.sim, { ...wish, dt }, cols, (x, z, y) => sampleFloorY(this.world, x, z, y))
+      this.sim = simulatePlayer(this.sim, { ...wish, dt }, cols, (x, z, y) => this.playFloorY(x, z, y))
       const moved = Math.hypot(this.sim.x - px, this.sim.z - pz)
       if (wish.jump && before && !this.sim.grounded) this.noise('jump')
       if (this.sim.justLanded) this.noise('landing')
@@ -779,6 +955,7 @@ export class Game {
     this.audio.setHum(!!nearLight && this.lightLevel(nearLight.def) > 0.2, nearLight ? { x: nearLight.def.x, y: nearLight.def.y, z: nearLight.def.z } : this.feet())
     this.audio.setRadio(this.snap.flags.radioOn, RADIO_SOURCE)
     this.audio.setZone(this.zoneFor(room?.id))
+    this.audio.setRoomBed(!!room && room.id !== 'reception')
     this.stepRoomTone(room, dt)
     this.creepIn -= dt
     const quietStart = !this.huntUnlocked() && (room?.id === 'patientgang' || room?.id === 'operationsstue')
@@ -901,6 +1078,10 @@ export class Game {
     else if (hit.kind === 'gurney') this.inspectGurney()
     else if (hit.kind === 'letter') this.pressHomoLetter(hit.id)
     else if (hit.kind === 'bookshelf') this.useShelf()
+    else if (hit.kind === 'weep') this.openWeepAsk()
+    else if (hit.kind === 'obdframe') this.openObd(hit.id)
+    else if (hit.kind === 'obdid') this.takeClubId()
+    else if (hit.kind === 'discid') this.showDiscoId()
     else if (hit.kind === 'radio') {
       this.snap.flags.radioOn = !this.snap.flags.radioOn
       this.audio.play('click')
@@ -929,12 +1110,13 @@ export class Game {
       return
     }
     if (door.id === 'door_rec_pat' && here?.id === 'reception' && this.watchDone) this.markRecDoor()
-    const held = here ? roomDoorBlock(here.id, door.id, this.roomSnap()) : null
+    const held = this.passedDoors.has(door.id) ? null : here ? roomDoorBlock(here.id, door.id, this.roomSnap()) : null
     if (held) {
       this.ui.presentMission()
       if (!this.scareOffTheDoor(here?.id)) this.audio.play('locked', this.doorPos(door), { volume: 0.7 })
       return
     }
+    if (this.staffLoop(door.id, here?.id)) return
     if (doorBlocksNav(door, this.unlocked)) {
       if (door.id === EXIT_DOOR) {
         const blocked = gateBlock(this.snap)
@@ -1004,6 +1186,7 @@ export class Game {
     if (mesh) mesh.visible = false
     this.runtime = this.runtime.filter((p) => p.id !== id)
     this.audio.play(found.itemId.startsWith('note') || found.itemId.startsWith('file') ? 'paper' : 'pickup')
+    this.celebrate(found.itemId, mesh ?? null)
     this.showFound(found.itemId, res.slots.find((slot) => slot.itemId === found.itemId)?.count ?? 1)
     const def = itemDef(found.itemId)
     if (def.kind === 'note' || def.kind === 'story' || def.kind === 'map' || def.kind === 'collectible') this.openExamine(found.itemId)
@@ -1111,7 +1294,7 @@ export class Game {
         if (this.bodyKeyMesh) this.bodyKeyMesh.visible = true
         this.audio.play('key')
         this.setMode('playing')
-        this.say('Låget giver sig. Nøglen ligger i boksen.')
+        this.say('Skuffen giver sig. Nøglen ligger i skuffen.')
         this.refreshObjective()
       } else {
         this.audio.play('fail')
@@ -1171,6 +1354,7 @@ export class Game {
   }
 
   private enterHide(id: string): void {
+    if (id === 'hide_pat') return
     const spot = this.world.hides.find((h) => h.id === id)
     if (!spot) return
     this.hiding = id
@@ -1221,6 +1405,7 @@ export class Game {
     }
     this.sim.vx = 0
     this.sim.vz = 0
+    const leftOp = this.closet.hideId === 'hide_op'
     this.hiding = null
     this.closet = leaveCloset(this.closet)
     this.whisperSlot = -1
@@ -1236,6 +1421,7 @@ export class Game {
     }
     this.audio.play('door', this.feet(), { volume: 0.4 })
     this.say('Du træder ud.')
+    if (leftOp) this.endOpFlicker()
   }
 
   private stepCloset(dt: number): void {
@@ -1426,7 +1612,61 @@ export class Game {
     this.foundT = important ? 3.2 : 2.3
   }
 
+  /** A short lift of the object, and a flash on the corner key that was just found. */
+  private celebrate(itemId: string, source: THREE.Object3D | null): void {
+    this.floatPickup(itemId, source)
+    if (itemId === 'key_op' || itemId === 'key_arkiv' || itemId === 'key_kapel') this.ui.pulseKey(itemId)
+  }
+
+  private floatPickup(itemId: string, source: THREE.Object3D | null): void {
+    const ghost = itemProp(itemId)
+    ghost.traverse((child) => {
+      const mesh = child as THREE.Mesh
+      const material = mesh.material
+      if (!material || Array.isArray(material)) return
+      const copy = material.clone()
+      copy.transparent = true
+      copy.opacity = 1
+      mesh.material = copy
+    })
+    if (source) source.getWorldPosition(ghost.position)
+    else ghost.position.set(this.sim.x, this.sim.y + 1.05, this.sim.z)
+    ghost.position.y += 0.06
+    ghost.scale.setScalar(itemId.includes('key') ? 1.7 : 1.2)
+    this.scene.add(ghost)
+    this.pickupFx.push({ mesh: ghost, t: 0 })
+  }
+
+  private stepPickupFx(dt: number): void {
+    for (let i = this.pickupFx.length - 1; i >= 0; i--) {
+      const fx = this.pickupFx[i]
+      fx.t += dt
+      const u = fx.t / 0.48
+      fx.mesh.position.y += dt * 0.38
+      fx.mesh.rotation.y += dt * 2.2
+      const fade = Math.max(0, 1 - u * u)
+      fx.mesh.traverse((child) => {
+        const material = (child as THREE.Mesh).material
+        if (material && !Array.isArray(material)) material.opacity = fade
+      })
+      if (u < 1) continue
+      fx.mesh.traverse((child) => {
+        const mesh = child as THREE.Mesh
+        mesh.geometry?.dispose()
+        const material = mesh.material
+        if (material && !Array.isArray(material)) material.dispose()
+      })
+      this.scene.remove(fx.mesh)
+      this.pickupFx.splice(i, 1)
+    }
+  }
+
   private toggleFlash(): void {
+    if (this.lampDead()) {
+      this.sim.flashlightOn = false
+      this.say('Lygten dur ikke lige nu.')
+      return
+    }
     if (this.closet.phase === 'inside') {
       this.sim.flashlightOn = false
       this.say('Lygten bliver i lommen.')
@@ -1448,6 +1688,10 @@ export class Game {
     if (!hasItem(this.snap.inventory, 'battery')) {
       this.audio.play('fail')
       this.say('Ingen reservebatterier.')
+      return
+    }
+    if (this.lampDead()) {
+      this.say('Lygten dur ikke lige nu.')
       return
     }
     this.snap.inventory = removeItem(this.snap.inventory, 'battery', 1)
@@ -1532,9 +1776,18 @@ export class Game {
     this.camera.rotation.x = this.sim.pitch
     this.camera.rotation.z = (Math.random() - 0.5) * shake * 0.05
     const sway = Math.sin(this.bob)
-    this.viewmodel.position.set(0.2 + sway * 0.008, -0.16 - Math.abs(Math.sin(this.bob * 2)) * 0.008, -0.36)
-    this.viewmodel.rotation.z = sway * 0.04
-    this.viewmodel.rotation.x = Math.sin(this.bob * 2) * 0.02
+    const idle = speed < 0.4 ? Math.sin(performance.now() / 1000 * 1.25) * 0.004 : 0
+    this.viewmodel.position.set(0.26 + sway * 0.008, -0.18 - Math.abs(Math.sin(this.bob * 2)) * 0.01 + idle, -0.48)
+    this.viewmodel.rotation.order = 'YXZ'
+    this.viewmodel.rotation.y = 0.28
+    this.viewmodel.rotation.z = -0.08 + sway * 0.02
+    this.viewmodel.rotation.x = 0.24 + Math.sin(this.bob * 2) * 0.014
+    const muzzle = new THREE.Vector3(0, 0.01, -0.117).multiply(this.viewmodel.scale)
+    muzzle.applyQuaternion(this.viewmodel.quaternion).add(this.viewmodel.position)
+    this.spot.position.copy(muzzle)
+    const aim = new THREE.Vector3(0, 0, -8)
+    aim.applyQuaternion(this.viewmodel.quaternion)
+    this.spot.target.position.copy(aim)
     const fov = 72 + (wish.sprint && speed > 3 ? 3 : 0)
     if (Math.abs(this.camera.fov - fov) > 0.1) {
       this.camera.fov = fov
@@ -1547,15 +1800,16 @@ export class Game {
     this.tickLights(t, this.mode === 'playing')
     this.tickRain(dt)
     if (this.mode === 'playing') this.atmo.update(dt, this.camera.position, this.camDir, this.sim.flashlightOn && this.sim.battery > 0)
-    const on = this.mode === 'playing' && this.sim.flashlightOn && this.sim.battery > 0
+    const on = this.mode === 'playing' && this.sim.flashlightOn && this.sim.battery > 0 && !this.lampDead()
     const band = batteryBand(this.sim.battery)
     const flicker = on && band === 'critical' ? 0.7 + 0.12 * Math.sin(t * 1.3) : 1
     const dim = band === 'low' ? 0.72 : band === 'critical' ? 0.5 : 1
     const charge = Math.max(0.2, this.sim.battery / 100)
     this.spot.intensity = on ? 28 * charge * dim * flicker : 0
-    const lamp = this.viewmodel.position
-    this.spot.position.set(lamp.x, lamp.y + 0.02, lamp.z - 0.2)
-    this.spot.target.position.set(lamp.x, lamp.y + 0.02, -12)
+    const lens = new THREE.Vector3(0, 0.01, -0.117)
+    lens.applyQuaternion(this.viewmodel.quaternion).add(this.viewmodel.position)
+    this.spot.position.copy(lens)
+    this.spot.target.position.set(lens.x * 0.12, -0.04, -12)
     this.cone.visible = false
     if (this.mannequinT > 0) {
       this.mannequinT -= dt
@@ -1652,6 +1906,9 @@ export class Game {
     this.ambient.intensity = (black ? 0.004 : 0.028) * dim
     this.hemi.intensity = (black ? 0.008 : 0.075) * dim
     this.moon.intensity = (black ? 0.004 : 0.018) * dim
+    this.stepOpTubes()
+    if (this.labDisco) stepLabDisco(this.labDisco, t, this.discoLive, this.settings.reduceFlicker, this.discoRope, dt)
+    if (this.discoLive) this.hushLab()
     const near = this.built.lights.find((entry) => entry.light.visible)
     if (near && playing) {
       const dipped = near.light.intensity < near.base * 0.4
@@ -1810,16 +2067,18 @@ export class Game {
       radius: 0.7,
       prompt: this.snap.readIds.includes('code_1243') ? 'Koden er indtastet' : 'Indtast koden',
     })
-    const sheetDone = (this.snap.events?.beats ?? []).includes('slag_sheet')
-    const boxOpen = (this.snap.events?.beats ?? []).includes('slag_code')
-    if (!sheetDone && this.sheetU < 0) {
+    const beatsNow = this.snap.events?.beats ?? []
+    const sheetDone = beatsNow.includes('slag_sheet')
+    const boxOpen = beatsNow.includes('slag_code')
+    const hangDone = beatsNow.includes('slag_hang_done')
+    if (!sheetDone && this.sheetU < 0 && hangDone) {
       list.push({ id: 'sheet', kind: 'sheet', x: 40.2, y: 1.05, z: 7.55, radius: 1.15, prompt: 'for at trække lagenet af' })
     }
     if (sheetDone && !boxOpen) {
-      list.push({ id: 'body_box', kind: 'bodycode', x: 40.6, y: 1.05, z: 2.7, radius: 0.7, prompt: 'for at indtaste koden' })
+      list.push({ id: 'body_box', kind: 'bodycode', x: 40.6, y: 0.7, z: 2.95, radius: 0.75, prompt: 'for at indtaste koden' })
     }
     if (boxOpen && !this.bodyKeyTaken) {
-      list.push({ id: 'body_key', kind: 'bodykey', x: 40.6, y: 1.12, z: 2.7, radius: 0.65, prompt: 'for at tage nøglen' })
+      list.push({ id: 'body_key', kind: 'bodykey', x: 40.6, y: 0.62, z: 3.05, radius: 0.7, prompt: 'for at tage nøglen' })
     }
     if ((this.snap.events?.beats ?? []).includes('op_mission')) {
       for (const plate of this.homoLetters) {
@@ -1847,7 +2106,59 @@ export class Game {
       })
     }
     list.push(...this.containers.candidates())
+    const hereFrames = roomAt(this.world, this.sim.x, this.sim.z, this.sim.y)
+    if (hereFrames?.id === 'obduktion') {
+      for (const frame of this.obdFrames) {
+        const face = frame.mount.localToWorld(new THREE.Vector3(0, 0, 0.82))
+        if (frame.phase === 'shut') {
+          list.push({
+            id: frame.id,
+            kind: 'obdframe',
+            x: face.x,
+            y: face.y,
+            z: face.z,
+            radius: 0.85,
+            prompt: 'Åbn billedet',
+          })
+        } else if (frame.kind === 'id' && frame.open > 0.55 && frame.card && !this.snap.pickedUp.includes('obd_id')) {
+          const card = frame.card.getWorldPosition(new THREE.Vector3())
+          list.push({
+            id: 'obd_id',
+            kind: 'obdid',
+            x: card.x,
+            y: card.y,
+            z: card.z,
+            radius: 0.9,
+            prompt: 'Tag ID',
+          })
+        }
+      }
+    }
+    if (hereFrames?.id === 'laboratorium' && this.labDisco && this.discoRope < 0.2 && !(this.snap.events?.beats ?? []).includes('disco_pass')) {
+      const guard = this.labDisco.guard
+      list.push({
+        id: 'disco_guard',
+        kind: 'discid',
+        x: guard.x,
+        y: guard.y + 1.35,
+        z: guard.z,
+        radius: 1.3,
+        prompt: hasItem(this.snap.inventory, 'club_id') ? 'Vis ID' : 'ID',
+      })
+    }
+    if ((this.weepPhase === 'cry' || this.weepPhase === 'stand') && this.weeper?.visible) {
+      list.push({
+        id: 'weeper',
+        kind: 'weep',
+        x: this.weeper.position.x,
+        y: this.weeper.position.y + 0.35,
+        z: this.weeper.position.z,
+        radius: 1.35,
+        prompt: 'Tal med ham',
+      })
+    }
     for (const h of this.world.hides) {
+      if (h.id === 'hide_pat') continue
       const room = this.world.rooms.find((r) => r.id === h.room)!
       list.push({
         id: h.id,
@@ -2041,7 +2352,7 @@ export class Game {
     } else if (result.effect === 'no_space') {
       this.say('Du kan ikke bære flere.')
     } else if (result.effect === 'taken' && result.itemId) {
-      this.grantContainerItem(result.itemId)
+      this.grantContainerItem(result.itemId, this.containers.lootObject(id))
     } else if (result.effect === 'already_taken') {
       this.say('Der er ikke mere.')
     }
@@ -2057,7 +2368,7 @@ export class Game {
     this.refreshObjective()
   }
 
-  private grantContainerItem(itemId: string): void {
+  private grantContainerItem(itemId: string, source: THREE.Object3D | null = null): void {
     const res = addItem(this.snap.inventory, itemId, 1)
     if (!res.added) {
       this.say('Du kan ikke bære flere.')
@@ -2067,6 +2378,7 @@ export class Game {
     const paper = itemId.startsWith('note') || itemId.startsWith('file')
     this.audio.play(paper ? 'paper' : itemId.startsWith('key') ? 'key' : 'pickup')
     const def = itemDef(itemId)
+    this.celebrate(itemId, source)
     this.showFound(itemId, res.slots.find((slot) => slot.itemId === itemId)?.count ?? 1)
     if (def.kind === 'note' || def.kind === 'story' || def.kind === 'map' || def.kind === 'collectible') this.openExamine(itemId)
     if (itemId === 'battery') this.sim.battery = boostBattery(this.sim.battery, 50)
@@ -2136,7 +2448,7 @@ export class Game {
     if (!hasItem(this.snap.inventory, 'note_maja')) this.say('Efterlysningen ligger på skranken.')
   }
 
-  private newGame(): void {
+  private newGame(roomId?: string): void {
     this.snap = createNewGame()
     this.ended = false
     this.autosavedIntro = false
@@ -2166,29 +2478,102 @@ export class Game {
     this.audio.beginScene()
     this.audio.stopLeftCry()
     this.hangPhase = 'off'
+    this.hangDoorId = ''
+    this.hangCloseWait = -1
+    this.hangFallIn = -1
     if (this.hangBody) this.hangBody.visible = false
     if (this.hangRope) this.hangRope.visible = false
     if (this.doorHangBody) this.doorHangBody.visible = false
     if (this.doorHangRope) this.doorHangRope.visible = false
     this.hangChase = 'off'
     if (this.hangRunner) this.hangRunner.visible = false
+    this.resetMenuVisitor()
+    this.opFlicker = 0
+    this.opFlickerTotal = 0
+    this.opFlickerHold = false
+    this.opFlickerElapsed = 0
+    this.opGhostRetry = 0
+    this.opGhostTries = 0
+    this.obdSong = 0
+    this.obdSongT = 0
+    this.endDisco()
+    resetObdFrames(this.obdFrames)
+    this.restoreFloorOneShow()
+    for (const lamp of this.opTubes) lamp.intensity = 0
     this.hallLive = false
     this.hallWalk = 0
     if (this.hallLamp) this.hallLamp.intensity = 0
     this.stairWait = -1
     this.stairPlayed = false
+    this.weepPhase = 'off'
+    this.weepT = 0
+    this.weepPath = []
+    this.weepPathI = 0
+    this.weepAsk = false
+    if (this.weeper) this.weeper.visible = false
+    this.corpseSit = 'off'
+    this.corpseSitT = 0
+    this.sheetU = -1
+    this.bodyLidU = -1
+    this.bodyKeyTaken = false
+    this.faceCorpse(0)
+    if (this.corpseUpper) this.corpseUpper.rotation.z = 0
+    if (this.sheetCloth) this.placeSheet(0)
+    if (this.bodyLid) {
+      this.bodyLid.position.z = 0
+      this.bodyLid.rotation.x = 0
+    }
+    if (this.bodyKeyMesh) this.bodyKeyMesh.visible = false
     this.resetWatch()
     this.built.mannequin.visible = false
     this.built.secretShelf.position.x = 37.32
     this.viewmodel.visible = true
     this.lunge.visible = false
+    this.prevRoom = ''
+    this.passedDoors.clear()
+    this.dropInto(roomId)
     this.setMode('playing')
     this.audio.ensure()
+  }
+
+  /** A start-menu choice puts the player in that room and treats the path behind them as done. */
+  private dropInto(roomId?: string): void {
+    if (!roomId) return
+    const drop = prepareStartRoom(this.snap, roomId)
+    if (!drop) return
+    this.introTime = -1
+    this.introBeat = -1
+    this.ui.hideIntro()
+    this.viewmodel.visible = true
+    this.watchDone = true
+    this.sim.x = drop.x
+    this.sim.y = drop.y
+    this.sim.z = drop.z
+    this.sim.yaw = drop.yaw
+    this.sim.pitch = 0
+    this.sim.vx = 0
+    this.sim.vy = 0
+    this.sim.vz = 0
+    this.sim.flashlightOn = true
+    this.unlocked = new Set(this.snap.doorsUnlocked)
+    this.passedDoors = new Set(drop.passedDoors)
+    this.containers.load(this.snap.containers)
+    if (drop.pastButcher) {
+      this.bodyKeyTaken = true
+      this.sheetU = 1
+      if (this.sheetCloth) this.placeSheet(1)
+    }
+    const parked = roomId === 'slagterum' ? { x: 4, y: 0, z: 3 } : { x: 42, y: 0, z: 9 }
+    this.snap.monster = { ...this.snap.monster, ...parked }
+    this.monster.spawn(parked, 0, 'Patrol')
+    this.copySim()
+    this.say(`Du starter i ${drop.name}.`)
   }
 
   private applySnapshot(snap: GameSnapshot): void {
     this.snap = snap
     this.ended = false
+    this.passedDoors.clear()
     this.sim = simFrom(snap.player)
     this.unlocked = new Set(snap.doorsUnlocked)
     this.open.clear()
@@ -2198,7 +2583,8 @@ export class Game {
       this.desired.set(id, 1)
     }
     this.hiding = null
-    this.closet = snap.closet?.phase === 'inside' || snap.closet?.phase === 'whispers' ? { ...emptyCloset(), ...snap.closet } : emptyCloset()
+    const loadedCloset = snap.closet?.hideId === 'hide_pat' ? emptyCloset() : snap.closet
+    this.closet = loadedCloset?.phase === 'inside' || loadedCloset?.phase === 'whispers' ? { ...emptyCloset(), ...loadedCloset } : emptyCloset()
     if (this.closet.phase === 'inside') {
       this.hiding = this.closet.hideId
       const spot = this.world.hides.find((item) => item.id === this.closet.hideId)
@@ -2236,21 +2622,105 @@ export class Game {
     this.audio.beginScene()
     this.audio.stopLeftCry()
     this.hangPhase = 'off'
+    this.hangDoorId = ''
+    this.hangCloseWait = -1
+    this.hangFallIn = -1
     if (this.hangBody) this.hangBody.visible = false
     if (this.hangRope) this.hangRope.visible = false
     if (this.doorHangBody) this.doorHangBody.visible = false
     if (this.doorHangRope) this.doorHangRope.visible = false
     this.hangChase = 'off'
     if (this.hangRunner) this.hangRunner.visible = false
+    this.resetMenuVisitor()
+    this.opFlicker = 0
+    this.opFlickerTotal = 0
+    this.opFlickerHold = false
+    this.opFlickerElapsed = 0
+    this.opGhostRetry = 0
+    this.opGhostTries = 0
+    this.obdSong = 0
+    this.obdSongT = 0
+    this.endDisco()
+    resetObdFrames(this.obdFrames)
+    this.restoreFloorOneShow()
+    for (const lamp of this.opTubes) lamp.intensity = 0
+    const kept = snap.events?.beats ?? []
+    if (kept.includes('op_ghost') && !kept.includes('op_hid')) this.opFlickerHold = true
     this.hallLive = false
     this.hallWalk = 0
     if (this.hallLamp) this.hallLamp.intensity = 0
     this.stairWait = -1
     this.stairPlayed = false
+    this.weepPhase = 'off'
+    this.weepT = 0
+    this.weepPath = []
+    this.weepPathI = 0
+    this.weepAsk = false
+    if (this.weeper) this.weeper.visible = false
+    this.restoreMorgue(snap)
     this.resetWatch()
     this.setMode('playing')
     this.audio.ensure()
     this.bus.emit({ type: 'saveLoaded', slot: -1 })
+    const loadedRoom = roomAt(this.world, this.sim.x, this.sim.z, this.sim.y)?.id ?? ''
+    if (loadedRoom === 'laboratorium') this.beginDisco()
+  }
+
+  /** Rope, dancers and the picture lunge follow the saved beats. */
+  private restoreFloorOneShow(): void {
+    const beats = this.snap.events?.beats ?? []
+    const passed = beats.includes('disco_pass')
+    const cut = beats.includes('disco_cut')
+    const fled = beats.includes('disco_fled')
+    this.discoRope = passed ? 1 : 0
+    this.discoPit = cut ? 99 : -1
+    this.discoCutT = cut ? 99 : -1
+    this.discoFlee = false
+    this.djStopLeft = 0
+    this.obdRun = null
+    this.obdPath = []
+    this.obdPathI = 0
+    this.obdChase = -1
+    if (this.labDisco) {
+      for (const dancer of this.labDisco.dancers) {
+        dancer.flee = false
+        dancer.settled = fled
+        dancer.path = []
+        dancer.pathI = 0
+        dancer.root.visible = !fled
+        dancer.root.position.set(dancer.homeX, dancer.base, dancer.homeZ)
+        dancer.root.rotation.y = dancer.yaw
+      }
+    }
+    if (!beats.includes('obd_lunge')) return
+    for (const frame of this.obdFrames) {
+      if (frame.kind !== 'scare') continue
+      frame.ran = true
+      frame.scareT = 99
+      if (frame.figure) frame.figure.visible = false
+    }
+  }
+
+  private restoreMorgue(snap: { events?: { beats?: string[] } }): void {
+    const beats = snap.events?.beats ?? []
+    if (beats.includes('slag_sheet') && !beats.includes('slag_hang_done')) beats.push('slag_hang_done')
+    this.corpseSit = beats.includes('slag_sit') ? 'done' : 'off'
+    this.corpseSitT = 0
+    this.faceCorpse(0)
+    if (this.corpseUpper) this.corpseUpper.rotation.z = 0
+    this.sheetU = beats.includes('slag_sheet') ? 1 : -1
+    if (this.sheetCloth) this.placeSheet(this.sheetU < 0 ? 0 : 1)
+    this.bodyKeyTaken = beats.includes('slag_key')
+    this.bodyLidU = beats.includes('slag_code') ? 1 : -1
+    if (this.bodyLid) {
+      this.bodyLid.rotation.x = 0
+      this.bodyLid.position.z = beats.includes('slag_code') ? 0.16 : 0
+    }
+    if (this.bodyKeyMesh) this.bodyKeyMesh.visible = beats.includes('slag_code') && !this.bodyKeyTaken
+    if (!beats.includes('slag_hang_done') && !beats.includes('slag_sheet')) {
+      const here = roomAt(this.world, this.sim.x, this.sim.z, this.sim.y)
+      if (here?.id === 'slagterum') this.armHangAfterClose('door_op_slag')
+    }
   }
 
   private settleLoadedBody(): void {
@@ -2311,6 +2781,10 @@ export class Game {
   private setMode(mode: Mode): void {
     const previous = this.mode
     this.mode = mode
+    if (previous === 'examine' && mode === 'playing' && this.weepAsk) {
+      this.weepAsk = false
+      this.ui.weep(false)
+    }
     if (mode !== 'playing') {
       this.input.unlock()
       this.audio.setLocomotion(false, false, false)
@@ -2319,6 +2793,7 @@ export class Game {
     } else if (previous !== 'playing' && !this.testMode && this.introTime < 0) {
       this.input.lock()
     }
+    if (mode === 'menu' && (previous === 'playing' || previous === 'paused')) this.resetMenuVisitor()
     if (mode === 'menu' || mode === 'credits' || mode === 'exit') this.audio.useMenuBed(true)
     else if (mode === 'playing') this.audio.useMenuBed(false)
     const screen = mode === 'paused' ? 'pause' : mode
@@ -2499,7 +2974,23 @@ export class Game {
     )
   }
 
-  /** Shut every door of the current room until its task is finished. */
+  /**
+   * The next floor stays out of reach until this floor's rooms are done.
+   * Walking back down is unchanged.
+   */
+  private playFloorY(x: number, z: number, y: number): number | null {
+    const next = sampleFloorY(this.world, x, z, y)
+    if (next === null || next <= y + 0.2) return next
+    const beats = this.snap.events?.beats ?? []
+    const upToFirst = next >= FLOOR_Y[1] - 0.3 && y < FLOOR_Y[1] - 0.6
+    const upToSecond = next >= FLOOR_Y[2] - 0.3 && y < FLOOR_Y[2] - 0.6
+    const blocked = (upToFirst && !beats.includes('slag_key')) || (upToSecond && !this.snap.readIds.includes('note_code'))
+    if (!blocked) return next
+    if (this.messageT <= 0) this.say('Etagen er lukket. Gør rummet færdigt først.')
+    return y
+  }
+
+  /** Shut the onward door until this room's task is finished. The way back stays open. */
   private sealMissionDoors(): void {
     if (this.passKind === 'stare') return
     if (this.hangPhase === 'flee' && !this.hangFleeShut) return
@@ -2512,6 +3003,10 @@ export class Game {
       if (Math.hypot(at.x - this.sim.x, at.z - this.sim.z) < 0.55) continue
       if (id === 'door_rec_pat' && this.hangChase === 'run') continue
       if (id === 'door_pers_trappe' && this.stairPhase === 'run') continue
+      if (id === 'door_obd_pers' && this.weepPhase === 'again') continue
+      if (id === 'door_lab_obd' && this.obdRun) continue
+      if (id === 'door_arkiv_lab' && this.discoFlee) continue
+      if (this.passedDoors.has(id)) continue
       if ((this.desired.get(id) ?? 0) > 0 || (this.open.get(id) ?? 0) > 0.02) this.desired.set(id, 0)
     }
   }
@@ -2708,6 +3203,7 @@ export class Game {
   private stepEvents(dt: number): void {
     if (!this.snap.events) this.snap.events = emptyScript()
     const room = roomAt(this.world, this.sim.x, this.sim.z, this.sim.y)?.id ?? ''
+    this.holdDeadLamp(room)
     const hit = selectInteract(this.eyePos(), { x: this.camDir.x, y: this.camDir.y, z: this.camDir.z }, this.candidates())
     const openAmt = hit && hit.kind === 'door' ? (this.open.get(hit.id) ?? 0) : 0
     const atDoor = !!hit && hit.kind === 'door' && openAmt > 0.55 && hit.id !== EXIT_DOOR
@@ -2740,6 +3236,21 @@ export class Game {
     })
     if (this.huntUnlocked()) this.maybePeek(hit)
     this.snap.events = stepped.state
+    if (room === 'operationsstue' && this.prevRoom !== room) this.beginOpGhost()
+    if (room === 'laboratorium' && this.prevRoom !== room) this.beginDisco()
+    if (room !== 'laboratorium' && this.discoLive) this.endDisco()
+    if (this.discoRetry > 0) {
+      this.discoRetry = Math.max(0, this.discoRetry - dt)
+      if (this.discoRetry === 0 && this.discoLive) this.beginDisco()
+    }
+    this.stepDisco(dt, room)
+    if (this.discoLive && this.labDisco && !this.discoId && !(this.snap.events?.beats ?? []).includes('disco_pass')) {
+      const guard = this.labDisco.guard
+      if (Math.hypot(this.sim.x - guard.x, this.sim.z - guard.z) < 2.35) {
+        this.discoId = true
+        this.say('Han rækker hånden frem. ID.')
+      }
+    }
     if (room === 'operationsstue' && this.prevRoom !== room && !(this.snap.events.beats ?? []).includes('op_cover')) {
       if (!this.snap.events.beats) this.snap.events.beats = []
       this.snap.events.beats.push('op_cover')
@@ -2772,9 +3283,21 @@ export class Game {
       }
     }
     this.stepStairGrin(dt)
+    this.stepWeep(dt)
+    this.stepObd(dt)
     this.stepSheet(dt)
     if (this.prevRoom && room && this.prevRoom !== room) this.slamEntered(this.prevRoom, room)
     this.stepPendingSlam()
+    if (this.opGhostRetry > 0) {
+      this.opGhostRetry -= dt
+      if (this.opGhostRetry <= 0) {
+        this.opGhostRetry = 0
+        this.beginOpGhost()
+      }
+    }
+    if (this.opFlickerHold) this.opFlickerElapsed += dt
+    else if (this.opFlicker > 0) this.opFlicker = Math.max(0, this.opFlicker - dt)
+    this.stepHangDoor(dt)
     this.prevRoom = room
     this.prevFlash = this.sim.flashlightOn
     for (const cue of stepped.cues) {
@@ -3596,9 +4119,9 @@ export class Game {
     const iron = new THREE.MeshStandardMaterial({ color: '#4a433c', roughness: 0.46, metalness: 0.55 })
     const linen = new THREE.MeshStandardMaterial({ color: '#cfc6b6', roughness: 1 })
     const mattressMat = new THREE.MeshStandardMaterial({ color: '#8a7968', roughness: 0.94 })
-    const shirt = new THREE.MeshStandardMaterial({ color: '#3c4650', roughness: 0.9 })
-    const trousers = new THREE.MeshStandardMaterial({ color: '#2a2826', roughness: 0.92 })
-    const skin = new THREE.MeshStandardMaterial({ color: '#6b5648', roughness: 0.86 })
+    const shirt = new THREE.MeshStandardMaterial({ color: '#8a8276', roughness: 0.9 })
+    const trousers = new THREE.MeshStandardMaterial({ color: '#3e3a36', roughness: 0.92 })
+    const skin = new THREE.MeshStandardMaterial({ color: '#a58874', roughness: 0.78 })
     const deck = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.06, 0.96), iron)
     deck.position.y = 0.46
     const mattress = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.12, 0.84), mattressMat)
@@ -3644,6 +4167,12 @@ export class Game {
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 12), skin)
     head.scale.set(1.05, 0.92, 0.95)
     head.position.set(-0.64, 0.08, 0)
+    head.name = 'corpse-head'
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.012, 0.02), skin)
+    brow.position.set(0, 0.02, 0.1)
+    const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.02, 0.016), skin)
+    jaw.position.set(0, -0.04, 0.09)
+    head.add(brow, jaw)
     upper.add(torso, neck, head)
     for (const z of [-1, 1]) {
       const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.04, 0.42, 3, 6), shirt)
@@ -3672,51 +4201,85 @@ export class Game {
       new THREE.PlaneGeometry(0.42, 0.16),
       new THREE.MeshStandardMaterial({ map, roughness: 0.72, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4 }),
     )
-    mark.position.set(-0.1, 0.22, 0.02)
-    mark.rotation.x = -1.05
+    mark.position.set(-0.12, 0.16, 0.16)
+    mark.rotation.x = -0.7
+    mark.name = 'sheet-number'
     mark.visible = false
     upper.add(mark)
     bed.add(upper)
     this.corpseUpper = upper
     this.sheetMark = mark
     const sheet = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.035, 0.8), linen)
-    sheet.position.set(0.06, 0.9, 0)
+    sheet.position.set(0.06, 0.8, 0)
     bed.add(sheet)
     this.sheetCloth = sheet
+    this.corpseBed = bed
     this.scene.add(bed)
 
-    const box = new THREE.Group()
-    box.position.set(40.6, 0.72, 2.7)
-    const housing = new THREE.Mesh(
-      new THREE.BoxGeometry(0.46, 0.28, 0.34),
-      new THREE.MeshStandardMaterial({ color: '#2a2724', roughness: 0.48, metalness: 0.4 }),
+    const cabinet = new THREE.Group()
+    cabinet.position.set(40.6, 0, 2.7)
+    const oak = new THREE.MeshStandardMaterial({ color: '#5a4032', roughness: 0.78, metalness: 0.02 })
+    const wornOak = new THREE.MeshStandardMaterial({ color: '#3d2c24', roughness: 0.84 })
+    const ironFit = new THREE.MeshStandardMaterial({ color: '#6e675e', roughness: 0.46, metalness: 0.55 })
+    const addBox = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat)
+      mesh.position.set(x, y, z)
+      mesh.castShadow = true
+      mesh.receiveShadow = true
+      cabinet.add(mesh)
+      return mesh
+    }
+    addBox(0.7, 0.06, 0.48, 0, 0.03, 0, wornOak)
+    addBox(0.06, 0.78, 0.46, -0.32, 0.45, 0, oak)
+    addBox(0.06, 0.78, 0.46, 0.32, 0.45, 0, oak)
+    addBox(0.62, 0.78, 0.04, 0, 0.45, -0.21, wornOak)
+    addBox(0.66, 0.04, 0.48, 0, 0.86, 0, oak)
+    addBox(0.58, 0.28, 0.4, 0, 0.24, 0.01, wornOak)
+    const drawer = new THREE.Group()
+    drawer.position.set(0, 0.58, 0.02)
+    const front = new THREE.Mesh(
+      new THREE.BoxGeometry(0.56, 0.22, 0.03),
+      oak,
     )
-    housing.position.y = 0.14
-    const lid = new THREE.Mesh(
-      new THREE.BoxGeometry(0.44, 0.04, 0.32),
-      new THREE.MeshStandardMaterial({ color: '#3a3530', roughness: 0.42, metalness: 0.45 }),
-    )
-    lid.position.set(0, 0.3, 0)
-    lid.geometry.translate(0, 0.02, -0.16)
+    front.position.set(0, 0, 0.2)
+    const pull = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.016, 0.02), ironFit)
+    pull.position.set(0, 0, 0.222)
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.02, 0.34), wornOak)
+    floor.position.set(0, -0.08, 0.0)
+    const left = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.16, 0.34), oak)
+    left.position.set(-0.25, 0, 0)
+    const right = left.clone()
+    right.position.x = 0.25
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.16, 0.02), wornOak)
+    back.position.set(0, 0, -0.16)
+    drawer.add(front, pull, floor, left, right, back)
     const key = new THREE.Group()
     const brass = new THREE.MeshStandardMaterial({ color: '#b08a45', roughness: 0.4, metalness: 0.6 })
-    const bow = new THREE.Mesh(new THREE.TorusGeometry(0.035, 0.008, 6, 12), brass)
+    const bow = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.006, 8, 14), brass)
     bow.rotation.x = Math.PI / 2
-    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.012, 0.012), brass)
-    shaft.position.x = 0.06
-    key.add(bow, shaft)
-    key.position.set(0, 0.2, 0)
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.008, 0.008), brass)
+    shaft.position.x = 0.045
+    const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.012, 0.008), brass)
+    tooth.position.set(0.07, -0.008, 0)
+    key.add(bow, shaft, tooth)
+    key.position.set(0.02, -0.055, 0.02)
     key.rotation.y = 0.4
+    key.scale.setScalar(1.85)
     key.visible = false
-    box.add(housing, lid, key)
-    this.bodyLid = lid
+    drawer.add(key)
+    cabinet.add(drawer)
+    this.bodyLid = drawer
     this.bodyKeyMesh = key
-    this.scene.add(box)
+    this.scene.add(cabinet)
   }
 
   private pullSheet(): void {
     if (this.sheetU >= 0) return
     if ((this.snap.events?.beats ?? []).includes('slag_sheet')) return
+    if (!(this.snap.events?.beats ?? []).includes('slag_hang_done')) {
+      this.say('Lagenet rører sig ikke.')
+      return
+    }
     this.sheetU = 0
     this.audio.play('paper', { x: 40.2, y: 1, z: 7.55 }, { volume: 0.45 })
   }
@@ -3731,19 +4294,22 @@ export class Game {
     }
     this.snap.inventory = res.slots
     this.bodyKeyTaken = true
+    this.celebrate('key_slag', this.bodyKeyMesh)
     if (this.bodyKeyMesh) this.bodyKeyMesh.visible = false
     const beats = this.snap.events?.beats
     if (beats && !beats.includes('slag_key')) beats.push('slag_key')
     this.audio.play('key')
+    this.showFound('key_slag', 1)
     this.say('Nøglen passer i døren.')
     this.refreshObjective()
   }
 
   private stepSheet(dt: number): void {
     if (this.bodyLid && this.bodyLidU >= 0 && this.bodyLidU < 1) {
-      this.bodyLidU = Math.min(1, this.bodyLidU + dt / 0.7)
+      this.bodyLidU = Math.min(1, this.bodyLidU + dt / 0.55)
       const u = 1 - Math.pow(1 - this.bodyLidU, 3)
-      this.bodyLid.rotation.x = -u * 1.35
+      this.bodyLid.rotation.x = 0
+      this.bodyLid.position.z = 0.16 * u
     }
     const beats = this.snap.events?.beats
     const sheet = this.sheetCloth
@@ -3759,7 +4325,6 @@ export class Game {
         this.say('Tallet står på maven.')
       }
     }
-    if (this.hangFallIn > 0) this.hangFallIn = Math.max(0, this.hangFallIn - dt)
     this.stepCorpse(dt)
   }
 
@@ -3771,47 +4336,32 @@ export class Game {
     const scale = 1 - u * 0.78
     sheet.scale.x = scale
     sheet.position.x = 0.92 - 0.86 * scale
-    sheet.position.y = 0.9 + u * 0.05
+    sheet.position.y = 0.8 + u * 0.04
     if (this.sheetMark) this.sheetMark.visible = u > 0.5
   }
 
-  /** After the sheet is off, looking at the number makes him sit up once, then lie still. */
+  /** Sits up the instant the crosshair is on the number, from the side it faces. */
   private stepCorpse(dt: number): void {
     if (this.corpseSit === 'done') return
     const upper = this.corpseUpper
     if (!upper) return
-    const beats = this.snap.events?.beats ?? []
-    if (!beats.includes('slag_sheet')) return
     if (this.corpseSit === 'off') {
-      const here = roomAt(this.world, this.sim.x, this.sim.z, this.sim.y)
-      const mark = this.sheetMark
-      if (!mark) return
-      mark.updateWorldMatrix(true, false)
-      const spot = mark.getWorldPosition(new THREE.Vector3())
-      const dx = spot.x - this.camera.position.x
-      const dy = spot.y - this.camera.position.y
-      const dz = spot.z - this.camera.position.z
-      const dist = Math.hypot(dx, dy, dz) || 1
-      const dot = (this.camDir.x * dx + this.camDir.y * dy + this.camDir.z * dz) / dist
-      if (here?.id === 'slagterum' && dot > 0.9 && dist < 2.1) this.corpseLook += dt
-      else this.corpseLook = 0
-      if (this.corpseLook < 1) return
-      if (this.hangPhase === 'off') {
-        this.beginHang()
-        this.hangFallIn = 2
-      }
+      const beats = this.snap.events?.beats
+      if (!beats || !this.corpseAim(beats)) return
+      if (!beats.includes('slag_sit')) beats.push('slag_sit')
       this.corpseSit = 'up'
       this.corpseSitT = 0
       this.audio.playClip('hangDrop', { x: 40.2, y: 1.15, z: 7.55 }, 1)
     }
     this.corpseSitT += dt
-    const rise = 0.22
-    const hold = 0.4
-    const fall = 0.5
+    const rise = 0.14
+    const hold = 0.45
+    const fall = 0.42
     const lean = -1.15
     if (this.corpseSit === 'up') {
       const u = Math.min(1, this.corpseSitT / rise)
       upper.rotation.z = lean * u * u
+      this.faceCorpse(u * u)
       if (u >= 1) {
         this.corpseSit = 'hold'
         this.corpseSitT = 0
@@ -3820,6 +4370,7 @@ export class Game {
     }
     if (this.corpseSit === 'hold') {
       upper.rotation.z = lean
+      this.faceCorpse(1)
       if (this.corpseSitT >= hold) {
         this.corpseSit = 'down'
         this.corpseSitT = 0
@@ -3828,10 +4379,54 @@ export class Game {
     }
     const u = Math.min(1, this.corpseSitT / fall)
     upper.rotation.z = lean * (1 - u * u)
+    this.faceCorpse(1 - u * u)
     if (u >= 1) {
       upper.rotation.z = 0
+      this.faceCorpse(0)
       this.corpseSit = 'done'
     }
+  }
+
+  /** The zone is in the bed's own space, on the side the number faces. */
+  private corpseAim(beats: string[]): boolean {
+    const bed = this.corpseBed
+    const mark = this.sheetMark
+    if (!bed || !mark) return false
+    const here = roomAt(this.world, this.sim.x, this.sim.z, this.sim.y)
+    bed.updateWorldMatrix(true, true)
+    mark.updateWorldMatrix(true, false)
+    const markLocal = bed.worldToLocal(mark.getWorldPosition(new THREE.Vector3()))
+    const playerLocal = bed.worldToLocal(new THREE.Vector3(this.sim.x, markLocal.y, this.sim.z))
+    const alongBed = playerLocal.x - markLocal.x
+    const front = playerLocal.z - markLocal.z
+    return corpseSitAllowed({
+      room: here?.id ?? '',
+      hangDone: beats.includes('slag_hang_done'),
+      sheetOff: beats.includes('slag_sheet') && this.sheetU >= 1,
+      numberVisible: mark.visible,
+      alreadyFired: beats.includes('slag_sit') || this.corpseSit !== 'off',
+      alongBed,
+      front,
+      horizontal: Math.hypot(alongBed, front),
+      hitsNumber: this.numberInCrosshair(),
+    })
+  }
+
+  private numberInCrosshair(): boolean {
+    const mark = this.sheetMark
+    if (!mark?.visible) return false
+    this.camera.getWorldDirection(this.camDir)
+    const ray = new THREE.Raycaster(this.camera.position, this.camDir, 0.05, 2.4)
+    const hits = ray.intersectObjects(this.scene.children, true)
+    const hit = hits[0]
+    if (!hit || hit.object !== mark || !hit.face) return false
+    const normal = hit.face.normal.clone().transformDirection(mark.matrixWorld)
+    return normal.dot(this.camDir) < -0.25
+  }
+
+  private faceCorpse(up: number): void {
+    const head = this.corpseUpper?.getObjectByName('corpse-head')
+    if (head) head.rotation.x = -0.7 * up
   }
 
   /** The hanged man waits at the top of the ground-floor stairs. */
@@ -3852,6 +4447,521 @@ export class Game {
     made.rope.visible = false
     this.scene.add(fig)
     this.stairFig = fig
+  }
+
+  /** The same man, sitting in the far corner of the staff room. */
+  private mountWeeper(): void {
+    const made = buildHanged()
+    const fig = made.body
+    fig.name = 'staff-weeper'
+    fig.visible = false
+    made.rope.visible = false
+    fig.traverse((obj) => {
+      const mesh = obj as THREE.Mesh
+      if (mesh.geometry instanceof THREE.TorusGeometry) mesh.visible = false
+    })
+    this.scene.add(fig)
+    this.weeper = fig
+  }
+
+  private openObd(id: string): void {
+    const frame = this.obdFrames.find((item) => item.id === id)
+    if (!frame) return
+    const cue = openObdFrame(frame)
+    if (!cue) return
+    this.audio.playClip('creakDoor', cue, 1.1)
+  }
+
+  private stepObd(dt: number): void {
+    const taken = this.snap.pickedUp.includes('obd_id')
+    for (const cue of stepObdFrames(this.obdFrames, dt, this.sim, taken)) {
+      if (cue.kind === 'feelgood') {
+        this.obdSong = 10
+        this.obdSongT = 0
+      } else if (cue.kind === 'sprint') this.beginObdSprint(cue)
+    }
+    this.stepObdSprint(dt)
+    if (this.obdSong <= 0) return
+    this.obdSongT -= dt
+    if (this.obdSongT > 0) return
+    const played = this.audio.playClip('feelGood', { x: this.sim.x, y: this.sim.y + 1.5, z: this.sim.z }, 1)
+    if (played > 0) this.obdSong = 0
+    else {
+      this.obdSong -= 1
+      this.obdSongT = 0.4
+    }
+  }
+
+  private stepWeep(dt: number): void {
+    const body = this.weeper
+    if (!body) return
+    if (this.weepPhase === 'gone') {
+      body.visible = false
+      return
+    }
+    const room = roomAt(this.world, this.sim.x, this.sim.z, this.sim.y)
+    const inRoom = room?.id === 'personalerum'
+    const chasing = this.weepPhase === 'back' || this.weepPhase === 'leave' || this.weepPhase === 'lurk' || this.weepPhase === 'rush' || this.weepPhase === 'stand' || this.weepPhase === 'pause' || this.weepPhase === 'again' || this.weepPhase === 'charge' || this.weepPhase === 'scream' || this.weepPhase === 'exit'
+    if ((!inRoom && !chasing) || this.stairPhase === 'run') {
+      body.visible = false
+      if (this.weepPhase === 'cry') this.audio.stopLeftCry()
+      return
+    }
+    if (this.stairFig && this.stairPhase !== 'gone') {
+      this.stairFig.visible = false
+      this.stairPhase = 'gone'
+    }
+    if (this.weepPhase === 'off') this.restoreWeep()
+    if ((this.snap.events?.beats ?? []).includes('pers_fled')) return
+    body.visible = true
+    const floor = FLOOR_Y[1]
+    const seat = floor + 1.16
+    if (this.weepPhase === 'cry') {
+      this.placeWeepCorner(seat)
+      const sob = Math.sin(this.snap.playTime * 3.2)
+      body.position.y = seat + Math.abs(sob) * 0.01
+      this.poseWeep(body, 1, sob)
+      const mouth = { x: body.position.x, y: body.position.y + 0.35, z: body.position.z }
+      this.audio.startBodyCry(mouth)
+      this.audio.tickBodyCry(mouth)
+      return
+    }
+    this.audio.stopLeftCry()
+    if (this.weepPhase === 'rise') {
+      this.weepT += dt
+      const u = Math.min(1, this.weepT / 0.5)
+      body.position.y = seat + (floor + 1.28 - seat) * u
+      this.poseWeep(body, 1 - u, 0)
+      if (u >= 1) {
+        this.rememberWeepSpot(floor)
+        this.weepPhase = 'walk'
+        this.weepT = 0
+      }
+      return
+    }
+    if (this.weepPhase === 'walk') {
+      this.weepT += dt
+      const tx = this.weepSpotX - body.position.x
+      const tz = this.weepSpotZ - body.position.z
+      const dist = Math.hypot(tx, tz) || 0.001
+      const step = Math.min(dist, 1.05 * dt)
+      body.position.x += (tx / dist) * step
+      body.position.z += (tz / dist) * step
+      body.position.y = floor + 1.28
+      body.rotation.y = Math.atan2(tx, tz)
+      this.poseWeep(body, 0, 0)
+      this.strideWeep(body, this.weepT, 0.4)
+      if (dist < 0.12) this.weepPhase = 'stare'
+      return
+    }
+    if (this.weepPhase === 'rush') {
+      this.rushWeepIn(body, floor, dt)
+      return
+    }
+    if (this.weepPhase === 'pause' || this.weepPhase === 'stand') {
+      this.holdWeepStand(floor)
+      if (this.weepPhase === 'pause') {
+        this.weepT += dt
+        if (this.weepT >= 1.5) this.startWeepAgain()
+      }
+      return
+    }
+    if (this.weepPhase === 'again') {
+      this.walkWeepAgain(body, floor, dt)
+      return
+    }
+    if (this.weepPhase === 'lurk') {
+      this.holdWeepLurk(floor)
+      this.maybeWeepRush()
+      return
+    }
+    if (this.weepPhase === 'stare') {
+      body.position.set(this.weepSpotX, floor + 1.28, this.weepSpotZ)
+      body.rotation.y = Math.atan2(this.sim.x - this.weepSpotX, this.sim.z - this.weepSpotZ)
+      this.poseWeep(body, 0, Math.sin(this.snap.playTime * 1.5) * 0.2)
+      return
+    }
+    if (this.weepPhase === 'back' || this.weepPhase === 'leave') {
+      this.walkWeepOut(body, floor, dt)
+    }
+  }
+
+  private restoreWeep(): void {
+    const beats = this.snap.events?.beats ?? []
+    const floor = FLOOR_Y[1]
+    if (beats.includes('pers_fled')) {
+      this.weepPhase = 'gone'
+      if (this.weeper) this.weeper.visible = false
+      return
+    }
+    if (beats.includes('pers_again')) {
+      this.placeWeepLurk(floor)
+      return
+    }
+    if (beats.includes('pers_stand')) {
+      this.placeWeepStand(floor)
+      if (beats.includes('pers_talk')) this.startWeepAgain()
+      return
+    }
+    if (beats.includes('pers_rush')) {
+      this.weepPhase = 'rush'
+      this.weepT = 0
+      const west = this.world.doors.find((d) => d.id === 'door_obd_pers')
+      if (west && this.weeper) {
+        const start = this.beyondStaffDoor(west, 2.6)
+        this.weeper.position.set(start.x, floor + 1.28, start.z)
+        this.audio.playChaseSteps({ x: start.x, y: 0.4, z: start.z }, false)
+      }
+      return
+    }
+    if (beats.includes('pers_open')) {
+      this.placeWeepLurk(floor)
+      return
+    }
+    if (beats.includes('pers_back')) {
+      this.placeWeepBack(floor)
+      return
+    }
+    if (beats.includes('pers_weep')) {
+      this.rememberWeepSpot(floor)
+      this.weepPhase = 'stare'
+      return
+    }
+    this.weepPhase = 'cry'
+    this.placeWeepCorner(floor + 1.16)
+  }
+
+  /** Seat of the staff-room chair, facing into the corner. */
+  private placeWeepCorner(seatY: number): void {
+    const body = this.weeper
+    if (!body) return
+    body.position.set(39.4, seatY, 9.23)
+    body.rotation.y = 0
+  }
+
+  private rememberWeepSpot(floor: number): void {
+    const other = this.world.doors.find((d) => d.id === 'door_pers_trappe')
+    const spot = other ? this.insideStaffDoor(other, 1.35) : { x: 46.6, z: 6 }
+    this.weepSpotX = spot.x
+    this.weepSpotZ = spot.z
+    void floor
+  }
+
+  private placeWeepBack(floor: number): void {
+    const body = this.weeper
+    if (!body) return
+    this.rememberWeepSpot(floor)
+    this.holdWeepBack(floor)
+    this.poseWeep(body, 0, 0)
+    this.weepPhase = 'back'
+    this.weepT = 0
+  }
+
+  /** Same spot he walked to, turned so the doorway sees his back. */
+  private holdWeepBack(floor: number): void {
+    const body = this.weeper
+    const west = this.world.doors.find((d) => d.id === 'door_obd_pers')
+    if (!body || !west) return
+    const door = this.doorPos(west)
+    body.position.set(this.weepSpotX, floor + 1.28, this.weepSpotZ)
+    body.rotation.y = Math.atan2(door.x - this.weepSpotX, door.z - this.weepSpotZ)
+    this.poseWeep(body, 0, 0)
+  }
+
+  /** He waits in room 2, just inside the door he left open. */
+  private placeWeepLurk(floor: number): void {
+    const west = this.world.doors.find((d) => d.id === 'door_obd_pers')
+    if (!west) return
+    const spot = this.beyondStaffDoor(west, 2.2)
+    this.weepSpotX = spot.x
+    this.weepSpotZ = spot.z
+    this.weepPhase = 'lurk'
+    this.desired.set('door_obd_pers', 1)
+    void floor
+  }
+
+  private holdWeepLurk(floor: number): void {
+    const body = this.weeper
+    const west = this.world.doors.find((d) => d.id === 'door_obd_pers')
+    if (!body || !west) return
+    const door = this.doorPos(west)
+    body.position.set(this.weepSpotX, floor + 1.28, this.weepSpotZ)
+    body.rotation.y = Math.atan2(door.x - this.weepSpotX, door.z - this.weepSpotZ)
+    this.poseWeep(body, 0, 0)
+    this.desired.set('door_obd_pers', 1)
+  }
+
+  /** After the open door, halfway across room 1 makes him sprint out of room 2. */
+  private maybeWeepRush(): void {
+    const beats = this.snap.events?.beats
+    if (!beats || beats.includes('pers_rush') || !beats.includes('pers_open')) return
+    const room = this.world.rooms.find((item) => item.id === 'personalerum')
+    const here = roomAt(this.world, this.sim.x, this.sim.z, this.sim.y)
+    if (!room || here?.id !== 'personalerum') return
+    const mid = room.x + room.w * 0.5
+    if (this.sim.x > mid) return
+    const west = this.world.doors.find((d) => d.id === 'door_obd_pers')
+    if (!west) return
+    beats.push('pers_rush')
+    this.beginWeepRush(west)
+  }
+
+  private beginWeepRush(door: { axis: 'x' | 'z'; coord: number; center: number; floor: number }): void {
+    const body = this.weeper
+    if (!body) return
+    const start = this.beyondStaffDoor(door, 2.6)
+    const floor = FLOOR_Y[1]
+    body.visible = true
+    body.position.set(start.x, floor + 1.28, start.z)
+    this.poseWeep(body, 0, 0)
+    this.weepPhase = 'rush'
+    this.weepT = 0
+    this.desired.set('door_obd_pers', 1)
+    const mouth = { x: start.x, y: 0.4, z: start.z }
+    this.audio.playChaseSteps(mouth, false)
+  }
+
+  private rushWeepIn(body: THREE.Object3D, floor: number, dt: number): void {
+    const east = this.world.doors.find((d) => d.id === 'door_pers_trappe')
+    const west = this.world.doors.find((d) => d.id === 'door_obd_pers')
+    if (!east || !west) return
+    this.desired.set('door_obd_pers', 1)
+    this.weepT += dt
+    const spot = this.insideStaffDoor(east, 1.15)
+    const toDoor = Math.hypot(spot.x - body.position.x, spot.z - body.position.z) || 0.001
+    const side = toDoor > 2.4 ? 1.25 : 0
+    const tx = spot.x - body.position.x
+    const tz = spot.z + side - body.position.z
+    const dist = Math.hypot(tx, tz) || 0.001
+    const mouth = { x: body.position.x, y: 0.4, z: body.position.z }
+    this.audio.followChase(mouth)
+    if (toDoor < 0.28) {
+      this.placeWeepStand(floor)
+      this.slamDoor('door_obd_pers')
+      const beats = this.snap.events?.beats
+      if (beats && !beats.includes('pers_stand')) beats.push('pers_stand')
+      this.refreshObjective()
+      return
+    }
+    const step = Math.min(dist, 7.6 * dt)
+    body.position.x += (tx / dist) * step
+    body.position.z += (tz / dist) * step
+    body.position.y = floor + 1.28
+    body.rotation.y = Math.atan2(tx, tz)
+    this.poseWeep(body, 0, 0)
+    this.strideWeep(body, this.weepT * 1.8, 0.9)
+  }
+
+  /** He stops at the stair door, with the door into room 2 shut behind the run. */
+  private placeWeepStand(floor: number): void {
+    const east = this.world.doors.find((d) => d.id === 'door_pers_trappe')
+    if (!east) return
+    const spot = this.insideStaffDoor(east, 1.15)
+    this.weepSpotX = spot.x
+    this.weepSpotZ = spot.z
+    this.weepPhase = 'stand'
+    this.weepT = 0
+    this.desired.set('door_obd_pers', 0)
+    void floor
+  }
+
+  private holdWeepStand(floor: number): void {
+    const body = this.weeper
+    if (!body) return
+    body.position.set(this.weepSpotX, floor + 1.28, this.weepSpotZ)
+    body.rotation.y = Math.atan2(this.sim.x - this.weepSpotX, this.sim.z - this.weepSpotZ)
+    this.poseWeep(body, 0, 0)
+    this.desired.set('door_obd_pers', 0)
+  }
+
+  /** After the second talk, he walks around the player and back into room 2. */
+  private startWeepAgain(): void {
+    const west = this.world.doors.find((d) => d.id === 'door_obd_pers')
+    const room = this.world.rooms.find((item) => item.id === 'personalerum')
+    if (!west || !room) return
+    const side = this.sim.z >= room.z + room.d * 0.5 ? -1 : 1
+    const around = {
+      x: Math.min(room.x + room.w - 1.3, Math.max(room.x + 1.3, this.sim.x)),
+      z: Math.min(room.z + room.d - 1.1, Math.max(room.z + 1.1, this.sim.z + side * 1.8)),
+    }
+    this.weepPath = [around, this.insideStaffDoor(west, 1.45), this.beyondStaffDoor(west, 2.3)]
+    this.weepPathI = 0
+    this.weepPhase = 'again'
+    this.weepT = 0
+  }
+
+  private walkWeepAgain(body: THREE.Object3D, floor: number, dt: number): void {
+    const west = this.world.doors.find((d) => d.id === 'door_obd_pers')
+    const target = this.weepPath[this.weepPathI]
+    if (!west || !target) return
+    this.weepT += dt
+    const tx = target.x - body.position.x
+    const tz = target.z - body.position.z
+    const dist = Math.hypot(tx, tz) || 0.001
+    const door = this.doorPos(west)
+    if (Math.hypot(door.x - body.position.x, door.z - body.position.z) < 1.8) this.desired.set('door_obd_pers', 1)
+    const step = Math.min(dist, 1.45 * dt)
+    body.position.x += (tx / dist) * step
+    body.position.z += (tz / dist) * step
+    body.position.y = floor + 1.28
+    body.rotation.y = Math.atan2(tx, tz)
+    this.poseWeep(body, 0, 0)
+    this.strideWeep(body, this.weepT, 0.4)
+    if (dist > 0.22) return
+    this.weepPathI += 1
+    if (this.weepPathI < this.weepPath.length) return
+    const beats = this.snap.events?.beats
+    if (beats && !beats.includes('pers_again')) beats.push('pers_again')
+    this.placeWeepLurk(floor)
+    body.visible = true
+    this.refreshObjective()
+  }
+
+  /** After the cow, he walks out through the door into the next room. No sprint. */
+  private walkWeepOut(body: THREE.Object3D, floor: number, dt: number): void {
+    const west = this.world.doors.find((d) => d.id === 'door_obd_pers')
+    if (!west) return
+    this.weepPhase = 'leave'
+    this.weepT += dt
+    const out = this.beyondStaffDoor(west, 2.4)
+    const tx = out.x - body.position.x
+    const tz = out.z - body.position.z
+    const dist = Math.hypot(tx, tz) || 0.001
+    const door = this.doorPos(west)
+    if (Math.hypot(door.x - body.position.x, door.z - body.position.z) < 1.7) this.desired.set('door_obd_pers', 1)
+    const step = Math.min(dist, 1.15 * dt)
+    body.position.x += (tx / dist) * step
+    body.position.z += (tz / dist) * step
+    body.position.y = floor + 1.28
+    body.rotation.y = Math.atan2(tx, tz)
+    this.poseWeep(body, 0, 0)
+    this.strideWeep(body, this.weepT, 0.35)
+    if (dist < 0.2) {
+      const beats = this.snap.events?.beats
+      if (beats && !beats.includes('pers_open')) beats.push('pers_open')
+      this.placeWeepLurk(floor)
+      body.visible = true
+    }
+  }
+
+  private beyondStaffDoor(door: { axis: 'x' | 'z'; coord: number; center: number; floor: number }, dist: number): { x: number; z: number } {
+    const inside = this.insideStaffDoor(door, dist)
+    const at = this.doorPos(door)
+    return { x: at.x * 2 - inside.x, z: at.z * 2 - inside.z }
+  }
+
+  /** A point inside the staff room, in front of a door. */
+  private insideStaffDoor(door: { axis: 'x' | 'z'; coord: number; center: number; floor: number }, dist: number): { x: number; z: number } {
+    const room = this.world.rooms.find((item) => item.id === 'personalerum')
+    const at = this.doorPos(door)
+    if (!room) return { x: at.x, z: at.z }
+    const midX = room.x + room.w * 0.5
+    const midZ = room.z + room.d * 0.5
+    if (door.axis === 'x') return { x: at.x + Math.sign(midX - at.x || -1) * dist, z: at.z }
+    return { x: at.x, z: at.z + Math.sign(midZ - at.z || 1) * dist }
+  }
+
+  /** Walking through the door into room 2 puts you back behind him, looking at his back. */
+  private staffLoop(doorId: string, roomId?: string): boolean {
+    if (doorId !== 'door_obd_pers' || roomId !== 'personalerum') return false
+    const beats = this.snap.events?.beats
+    if (!beats?.includes('pers_weep') || beats.includes('pers_back')) return false
+    const east = this.world.doors.find((d) => d.id === 'door_pers_trappe')
+    const west = this.world.doors.find((d) => d.id === 'door_obd_pers')
+    const body = this.weeper
+    if (!east || !west || !body) return false
+    beats.push('pers_back')
+    const arrived = this.insideStaffDoor(east, 0.4)
+    const faced = this.doorPos(west)
+    this.sim.x = arrived.x
+    this.sim.y = FLOOR_Y[1]
+    this.sim.z = arrived.z
+    this.sim.vx = 0
+    this.sim.vy = 0
+    this.sim.vz = 0
+    this.sim.yaw = Math.atan2(faced.x - this.sim.x, faced.z - this.sim.z)
+    this.sim.pitch = -0.06
+    this.rememberWeepSpot(FLOOR_Y[1])
+    this.placeWeepBack(FLOOR_Y[1])
+    this.weepPhase = 'leave'
+    body.visible = true
+    this.audio.stopLeftCry()
+    this.audio.playClip('cowMoo', { x: this.sim.x, y: this.sim.y + 1.4, z: this.sim.z }, 1.5)
+    this.sim.flashlightOn = false
+    if (!beats.includes('pers_dark')) beats.push('pers_dark')
+    this.say('Lygten dur ikke lige nu.')
+    this.desired.set('door_obd_pers', 0)
+    this.desired.set('door_pers_trappe', 1)
+    this.refreshObjective()
+    return true
+  }
+
+  private openWeepAsk(): void {
+    if (this.weepPhase === 'stand') {
+      this.weepPhase = 'pause'
+      this.weepT = 0
+      const beats = this.snap.events?.beats
+      if (beats && !beats.includes('pers_talk')) beats.push('pers_talk')
+      this.refreshObjective()
+      return
+    }
+    if (this.weepPhase !== 'cry') return
+    this.weepAsk = true
+    this.ui.examine(null, '')
+    this.ui.ask({
+      prompt: 'Hvem er du kommet for at finde?',
+      choices: [
+        { id: 'casper', label: 'Casper Jørgensen' },
+        { id: 'holm', label: 'Dr. Holm' },
+        { id: 'agnes', label: 'Agnes Holm' },
+      ],
+    }, 0, 1)
+    this.ui.weep(true)
+    this.setMode('examine')
+  }
+
+  private answerWeep(choice: string): void {
+    this.weepAsk = false
+    this.ui.weep(false)
+    this.ui.ask(null)
+    this.setMode('playing')
+    if (choice !== 'casper' || this.weepPhase !== 'cry') return
+    const beats = this.snap.events?.beats
+    if (beats && !beats.includes('pers_weep')) beats.push('pers_weep')
+    this.audio.stopLeftCry()
+    this.weepPhase = 'rise'
+    this.weepT = 0
+    this.refreshObjective()
+  }
+
+  private poseWeep(body: THREE.Object3D, sit: number, sob: number): void {
+    const armL = body.getObjectByName('hang-arm-l')
+    const armR = body.getObjectByName('hang-arm-r')
+    const legL = body.getObjectByName('hang-leg-l')
+    const legR = body.getObjectByName('hang-leg-r')
+    const torso = body.getObjectByName('hang-torso')
+    const head = body.getObjectByName('hang-head')
+    if (legL) legL.rotation.x = -0.85 * sit
+    if (legR) legR.rotation.x = -0.78 * sit
+    if (torso) torso.rotation.x = -0.16 * sit + sob * 0.08
+    if (head) {
+      head.rotation.x = -0.48 * sit + sob * 0.16
+      head.rotation.z = 0.08 * (1 - sit) + sob * 0.05
+    }
+    if (armL) armL.rotation.x = 0.35 * sit + sob * 0.14
+    if (armR) armR.rotation.x = 0.22 * sit - sob * 0.12
+  }
+
+  private strideWeep(body: THREE.Object3D, t: number, amount = 0.4): void {
+    const swing = Math.sin(t * (amount > 0.6 ? 12 : 6.5)) * amount
+    const armL = body.getObjectByName('hang-arm-l')
+    const armR = body.getObjectByName('hang-arm-r')
+    const legL = body.getObjectByName('hang-leg-l')
+    const legR = body.getObjectByName('hang-leg-r')
+    if (armL) armL.rotation.x = swing
+    if (armR) armR.rotation.x = -swing
+    if (legL) legL.rotation.x = -swing * 0.8
+    if (legR) legR.rotation.x = swing * 0.8
   }
 
   private stepStairGrin(dt: number): void {
@@ -3955,7 +5065,290 @@ export class Game {
     if (pending.at < 0) pending.at = this.snap.playTime + 2
     if (this.snap.playTime < pending.at) return
     this.pendingSlam = null
-    if (dist > 0.9) this.slamDoor(door.id)
+    if (dist > 0.9) {
+      this.slamDoor(door.id)
+      if (pending.room === 'slagterum') this.armHangAfterClose(door.id)
+    }
+  }
+
+  /** The track and the strobes start when the player steps into the laboratorium. */
+  private beginDisco(): void {
+    if ((this.snap.events?.beats ?? []).includes('disco_cut')) return
+    this.discoLive = true
+    const played = this.audio.startDisco({ x: 17.2, y: 5.6, z: 5.7 })
+    this.discoRetry = played ? 0 : 0.5
+  }
+
+  private endDisco(): void {
+    this.discoLive = false
+    this.discoRetry = 0
+    this.discoId = false
+    this.audio.stopDisco()
+  }
+
+  private stepDisco(dt: number, room: string): void {
+    const beats = this.snap.events?.beats
+    if (!beats) return
+    if (beats.includes('disco_pass') && this.discoRope < 1) this.discoRope = Math.min(1, this.discoRope + dt / 0.85)
+    if (this.djStopLeft > 0) {
+      this.djStopLeft -= 1
+      if (this.audio.playClip('djStop', { x: 17.2, y: 5.4, z: 5.7 }, 1) > 0) this.djStopLeft = 0
+    }
+    const cut = beats.includes('disco_cut')
+    if (room === 'laboratorium' && !cut) {
+      if (this.discoPit < 0 && danceFloor(this.sim.x, this.sim.z, this.sim.y)) this.discoPit = 0
+      if (this.discoPit >= 0) this.discoPit += dt
+      if (this.discoPit >= 3) this.cutDisco()
+    } else if (room !== 'laboratorium' && this.discoPit >= 0 && this.discoPit < 3) {
+      this.discoPit = -1
+    }
+    if (cut && !beats.includes('disco_fled')) {
+      if (this.discoCutT < 0) this.discoCutT = 0
+      this.discoCutT += dt
+      if (this.discoCutT >= 2 && this.labDisco && !this.discoFlee) {
+        this.discoFlee = true
+        releaseDancers(this.labDisco)
+        this.desired.set('door_arkiv_lab', 1)
+      }
+    }
+    if (this.discoFlee && this.labDisco) {
+      const running = this.labDisco.dancers.some((dancer) => dancer.flee)
+      if (!running) {
+        this.discoFlee = false
+        if (!beats.includes('disco_fled')) beats.push('disco_fled')
+      }
+    }
+  }
+
+  private cutDisco(): void {
+    const beats = this.snap.events?.beats
+    if (!beats || beats.includes('disco_cut')) return
+    beats.push('disco_cut')
+    this.discoCutT = 0
+    this.discoLive = false
+    this.discoRetry = 0
+    this.audio.stopDisco()
+    if (this.audio.playClip('djStop', { x: 17.2, y: 5.4, z: 5.7 }, 1) <= 0) this.djStopLeft = 8
+  }
+
+  private showDiscoId(): void {
+    const beats = this.snap.events?.beats
+    if (!beats || beats.includes('disco_pass')) return
+    if (!hasItem(this.snap.inventory, 'club_id')) {
+      this.say('Han rækker hånden frem. ID.')
+      return
+    }
+    beats.push('disco_pass')
+    this.discoRope = Math.max(this.discoRope, 0.01)
+    this.say('ID er godkendt.')
+    if (this.labDisco) this.audio.play('click', this.labDisco.guard)
+  }
+
+  private takeClubId(): void {
+    if (this.snap.pickedUp.includes('obd_id')) return
+    const res = addItem(this.snap.inventory, 'club_id', 1)
+    if (!res.added) {
+      this.say('Du kan ikke bære flere.')
+      return
+    }
+    this.snap.inventory = res.slots
+    this.snap.pickedUp.push('obd_id')
+    const frame = this.obdFrames.find((item) => item.kind === 'id')
+    if (frame?.card) frame.card.visible = false
+    this.audio.play('paper')
+    this.celebrate('club_id', frame?.card ?? null)
+    this.showFound('club_id', 1)
+    this.openExamine('club_id')
+  }
+
+  private beginObdSprint(at: { x: number; y: number; z: number }): void {
+    const frame = this.obdFrames.find((item) => item.kind === 'scare')
+    const body = frame?.figure
+    if (!body) return
+    const beats = this.snap.events?.beats
+    if (beats && !beats.includes('obd_lunge')) beats.push('obd_lunge')
+    body.scale.setScalar(1)
+    body.rotation.x = 0.12
+    body.visible = true
+    this.obdRun = body
+    this.obdPath = [
+      { x: at.x, z: at.z },
+      { x: 26.4, z: 8.4 },
+      { x: 24.45, z: 6.15 },
+      { x: 21.8, z: 6.15 },
+    ]
+    this.obdPathI = 1
+    this.obdChase = 0
+  }
+
+  private stepObdSprint(dt: number): void {
+    const body = this.obdRun
+    if (!body) return
+    const target = this.obdPath[this.obdPathI]
+    if (!target) {
+      body.visible = false
+      this.obdRun = null
+      return
+    }
+    const dx = target.x - body.position.x
+    const dz = target.z - body.position.z
+    const dist = Math.hypot(dx, dz)
+    if (Math.hypot(body.position.x - 24, body.position.z - 6.1) < 2.3) this.desired.set('door_lab_obd', 1)
+    if (dist < 0.2) {
+      this.obdPathI += 1
+      return
+    }
+    const step = Math.min(dist, 5.8 * Math.max(0, dt))
+    body.position.x += (dx / dist) * step
+    body.position.z += (dz / dist) * step
+    body.position.y = FLOOR_Y[1] + 1.28
+    body.rotation.y = Math.atan2(dx, dz)
+    const swing = Math.sin(this.snap.playTime * 11) * 0.7
+    const armL = body.getObjectByName('hang-arm-l')
+    const armR = body.getObjectByName('hang-arm-r')
+    const legL = body.getObjectByName('hang-leg-l')
+    const legR = body.getObjectByName('hang-leg-r')
+    if (armL) armL.rotation.x = swing
+    if (armR) armR.rotation.x = -swing
+    if (legL) legL.rotation.x = -swing * 0.6
+    if (legR) legR.rotation.x = swing * 0.6
+    if (this.obdChase <= 0) {
+      if (this.audio.playChaseSteps(body.position, true)) this.obdChase = 3
+    } else {
+      this.obdChase -= dt
+      this.audio.followChase(body.position)
+    }
+  }
+
+  /** The clinical tubes stay down so the coloured flashes own the room. */
+  private hushLab(): void {
+    for (const entry of this.built.lights) {
+      if (entry.def.room !== 'laboratorium') continue
+      if (entry.light instanceof THREE.SpotLight || entry.light instanceof THREE.PointLight) {
+        entry.light.intensity = entry.base * 0.03
+      }
+      if (entry.lens) entry.lens.emissiveIntensity = 0.02
+    }
+  }
+
+  /** The strobe starts the moment the player steps into the operating room and stays up through the closet. */
+  private beginOpGhost(): void {
+    const beats = this.snap.events?.beats ?? []
+    if (beats.includes('op_hid')) return
+    if (!this.opFlickerHold) {
+      this.opFlickerHold = true
+      this.opFlickerElapsed = 0
+      this.opFlicker = 1
+      this.opFlickerTotal = 1
+    }
+    if (beats.includes('op_ghost')) return
+    const dur = this.audio.playClip('opGhost', { x: 30.2, y: 1.7, z: 6.1 }, 1)
+    if (dur <= 0) {
+      this.opGhostTries += 1
+      this.opGhostRetry = this.opGhostTries < 10 ? 0.45 : 0
+      return
+    }
+    const events = this.snap.events
+    if (events && !events.beats) events.beats = beats
+    if (!beats.includes('op_ghost')) beats.push('op_ghost')
+    this.opGhostRetry = 0
+  }
+
+  /** The operating-room strobe ends only once the player has stepped back out of the closet. */
+  private endOpFlicker(): void {
+    const beats = this.snap.events?.beats
+    if (beats && !beats.includes('op_hid')) beats.push('op_hid')
+    if (!this.opFlickerHold) return
+    this.opFlickerHold = false
+    this.opFlicker = 0.55
+    this.opFlickerTotal = 0.55
+  }
+
+  private lampDead(): boolean {
+    return (this.snap.events?.beats ?? []).includes('pers_dark')
+  }
+
+  /** The lamp stays dead after the staff-room loop until room 2. */
+  private holdDeadLamp(room: string): void {
+    const beats = this.snap.events?.beats
+    if (!beats?.includes('pers_dark')) return
+    if (room === 'obduktion') {
+      const at = beats.indexOf('pers_dark')
+      if (at >= 0) beats.splice(at, 1)
+      this.say('Lygten virker igen.')
+      return
+    }
+    this.sim.flashlightOn = false
+  }
+
+  /** Fluorescent failure: shared blackouts, then each tube strikes on its own. */
+  private opTube(seed: number, elapsed: number): number {
+    const soft = this.settings.reduceFlicker
+    const shared = Math.sin(elapsed * (soft ? 3.2 : 7.4))
+    if (!soft && shared < -0.68) return 0.02
+    if (!soft && shared > 0.86) return 1.55
+    const buzz = Math.abs(Math.sin(elapsed * (soft ? 5 : 13.5) + seed) * Math.sin(elapsed * 4.1 + seed * 1.7))
+    if (soft) return 0.42 + buzz * 0.45
+    if (buzz > 0.74) return 1.35
+    if (buzz < 0.22) return 0.05
+    return 0.28 + buzz * 0.5
+  }
+
+  private stepOpTubes(): void {
+    const live = this.opFlickerHold || (this.opFlicker > 0 && this.opFlickerTotal > 0)
+    const elapsed = this.opFlickerHold ? this.opFlickerElapsed : Math.max(0, this.opFlickerTotal - this.opFlicker)
+    const tail = this.opFlickerHold ? 1 : !live ? 0 : this.opFlicker < 0.4 ? this.opFlicker / 0.4 : 1
+    this.opTubes.forEach((lamp, index) => {
+      if (!live) {
+        lamp.intensity = 0
+        return
+      }
+      const raw = this.opTube(index * 5.1, elapsed)
+      lamp.intensity = raw * tail * 18
+      lamp.color.set(raw > 0.75 ? '#f4f8f8' : raw > 0.3 ? '#c5d4cc' : '#7d9a86')
+    })
+    if (!live) return
+    for (const entry of this.built.lights) {
+      if (entry.def.room !== 'operationsstue') continue
+      const raw = this.opTube(entry.def.x, elapsed)
+      const resting = this.lightLevel(entry.def)
+      const level = resting * (1 - tail) + raw * tail
+      entry.light.visible = true
+      if (entry.light instanceof THREE.SpotLight || entry.light instanceof THREE.PointLight) {
+        entry.light.intensity = entry.base * level
+        entry.light.color.set(raw > 0.75 ? '#f3f7f8' : raw > 0.3 ? '#b7c8c2' : '#6a8874')
+      }
+      if (entry.lens) entry.lens.emissiveIntensity = Math.max(0.02, level * 2.4)
+    }
+  }
+
+  /** The drop starts 3.5s after the door that closed behind the player is shut. */
+  private armHangAfterClose(doorId: string): void {
+    const beats = this.snap.events?.beats ?? []
+    if (beats.includes('slag_hang_done') || beats.includes('slag_sheet')) return
+    if (this.hangPhase !== 'off' || this.hangDoorId) return
+    this.hangDoorId = doorId
+    this.hangCloseWait = -1
+  }
+
+  private stepHangDoor(dt: number): void {
+    if (!this.hangDoorId || this.hangPhase !== 'off') return
+    const beats = this.snap.events?.beats ?? []
+    if (beats.includes('slag_hang_done')) {
+      this.hangDoorId = ''
+      return
+    }
+    const open = this.open.get(this.hangDoorId) ?? 0
+    const wanted = this.desired.get(this.hangDoorId) ?? 0
+    if (wanted > 0.01 || open > 0.02) {
+      this.hangCloseWait = -1
+      return
+    }
+    if (this.hangCloseWait < 0) this.hangCloseWait = 3.5
+    this.hangCloseWait = Math.max(0, this.hangCloseWait - dt)
+    if (this.hangCloseWait > 0) return
+    this.hangDoorId = ''
+    this.beginHang()
   }
 
   /** A flat square on the reception floor, and the monitor on the west wall. */
@@ -4001,17 +5394,23 @@ export class Game {
       new THREE.PlaneGeometry(1, 1),
       new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }),
     )
-    screen.position.z = 0.03
+    screen.position.z = 0.045
     screen.visible = false
     const bezel = new THREE.Mesh(
-      new THREE.BoxGeometry(1, 1, 0.04),
-      new THREE.MeshStandardMaterial({ color: '#14110f', roughness: 0.5, metalness: 0.4 }),
+      new THREE.BoxGeometry(1, 1, 0.07),
+      new THREE.MeshStandardMaterial({ color: '#1a1612', roughness: 0.62, metalness: 0.35 }),
     )
+    const lip = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 0.02),
+      new THREE.MeshStandardMaterial({ color: '#3a322a', roughness: 0.5, metalness: 0.25 }),
+    )
+    lip.position.z = 0.03
+    lip.name = 'tape-lip'
     const group = new THREE.Group()
-    group.position.set(0.16, 1.78, this.watchStand.z)
+    group.position.set(0.18, 1.72, this.watchStand.z)
     group.rotation.y = Math.PI / 2
     const caption = this.tapeLabel()
-    group.add(bezel, screen, caption)
+    group.add(bezel, lip, screen, caption)
     group.visible = false
     this.scene.add(group)
     this.tapeGroup = group
@@ -4027,18 +5426,23 @@ export class Game {
     canvas.height = 160
     const ctx = canvas.getContext('2d')
     if (ctx) {
-      ctx.fillStyle = '#16110e'
+      ctx.fillStyle = '#120e0c'
       ctx.fillRect(0, 0, canvas.width, canvas.height)
-      ctx.fillStyle = '#f4e7d2'
-      ctx.font = '600 68px Georgia, serif'
+      ctx.fillStyle = '#8d3a32'
+      ctx.fillRect(80, 28, canvas.width - 160, 3)
+      ctx.fillStyle = '#c4ab8e'
+      ctx.font = '500 28px Georgia, serif'
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
-      ctx.fillText('Frederik på fri fod', canvas.width / 2, canvas.height / 2 + 4)
+      ctx.fillText('OVERVÅGNING', canvas.width / 2, 58)
+      ctx.fillStyle = '#f3e6d4'
+      ctx.font = '600 64px Georgia, serif'
+      ctx.fillText('Frederik på fri fod', canvas.width / 2, 112)
     }
     const map = new THREE.CanvasTexture(canvas)
     map.colorSpace = THREE.SRGBColorSpace
     const mesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.2, 0.34),
+      new THREE.PlaneGeometry(1, 0.2),
       new THREE.MeshBasicMaterial({ map, toneMapped: false }),
     )
     mesh.visible = false
@@ -4051,20 +5455,25 @@ export class Game {
     const bezel = this.tapeBezel
     const video = this.tapeVideo
     if (!screen || !bezel) return
-    const aspect = video && video.videoWidth > 0 ? video.videoWidth / video.videoHeight : 16 / 9
-    let height = 2.25
+    const aspect = video && video.videoWidth > 0 ? video.videoWidth / video.videoHeight : 9 / 16
+    let height = 1.7
     let width = height * aspect
-    if (width > 3.7) {
-      width = 3.7
+    if (width > 1.45) {
+      width = 1.45
       height = width / aspect
     }
-    if (height > 2.45) {
-      height = 2.45
+    if (height > 1.85) {
+      height = 1.85
       width = height * aspect
     }
     screen.scale.set(width, height, 1)
-    bezel.scale.set(width + 0.14, height + 0.14, 1)
-    if (this.tapeCaption) this.tapeCaption.position.set(0, -(height / 2) - 0.24, 0.05)
+    bezel.scale.set(width + 0.16, height + 0.16, 1)
+    const lip = bezel.parent?.getObjectByName('tape-lip')
+    if (lip) lip.scale.set(width + 0.04, height + 0.04, 1)
+    if (this.tapeCaption) {
+      this.tapeCaption.scale.set(width + 0.16, 1, 1)
+      this.tapeCaption.position.set(0, -(height / 2) - 0.2, 0.05)
+    }
   }
 
   private resetWatch(): void {
@@ -4292,7 +5701,6 @@ export class Game {
     this.hangChaseT = 0
     this.hangChaseSound = false
     this.audio.duck(this.mode !== 'playing' && this.mode !== 'menu')
-    this.say('Gå hen til døren.')
     this.refreshObjective()
   }
 
@@ -4304,9 +5712,10 @@ export class Game {
     this.refreshObjective()
   }
 
-  /** After the drop stays put, the sprint starts just before the door will open. */
+  /** The door starts one sequence: he drops, lands, then the sprint sound and the run begin together. */
   private stepHangChase(dt: number): void {
-    if (this.hangChase === 'off' || this.hangChase === 'done' || !this.hangRunner) return
+    const body = this.doorHangBody
+    if (this.hangChase === 'off' || this.hangChase === 'done' || !body) return
     const door = this.world.doors.find((item) => item.id === 'door_rec_pat')
     if (!door) return
     const at = this.doorPos(door)
@@ -4314,111 +5723,108 @@ export class Game {
       const here = roomAt(this.world, this.sim.x, this.sim.z, this.sim.y)
       if (here?.id !== 'reception') return
       if (Math.hypot(this.sim.x - at.x, this.sim.z - at.z) > 2.7) return
-      this.beginHangChase(at.x, at.z)
+      this.hangChase = 'fall'
+      this.hangChaseT = 0
+      if (this.doorHangRope) this.doorHangRope.visible = false
+      body.traverse((obj) => {
+        const mesh = obj as THREE.Mesh
+        if (mesh.geometry instanceof THREE.TorusGeometry) mesh.visible = false
+      })
       return
+    }
+    if (this.hangChase === 'fall') {
+      this.hangChaseT += dt
+      const u = Math.min(1, this.hangChaseT / 0.45)
+      const y = 1.84 + (1.36 - 1.84) * u * u
+      body.position.set(this.doorHangX, y, this.doorHangZ)
+      body.rotation.y = Math.atan2(this.sim.x - this.doorHangX, this.sim.z - this.doorHangZ)
+      if (u < 1) return
+      this.beginHangSprint(at.x, at.z)
     }
     this.advanceHangChase(dt)
   }
 
-  private beginHangChase(doorX: number, doorZ: number): void {
-    this.hangChase = 'behind'
+  /** Sound and movement are started here, in the same state change. */
+  private beginHangSprint(doorX: number, doorZ: number): void {
+    const body = this.doorHangBody
+    if (!body || this.hangChase === 'run') return
+    this.hangChase = 'run'
     this.hangChaseT = 0
-    if (!this.hangRunner) return
-    this.hangRunner.visible = false
-    this.hangRunner.scale.setScalar(1)
-    this.hangRunner.position.set(this.doorHangX, 1.38, this.doorHangZ)
-    this.hangRunner.rotation.y = Math.atan2(this.sim.x - this.doorHangX, this.sim.z - this.doorHangZ)
+    body.visible = true
+    body.position.set(this.doorHangX, 1.36, this.doorHangZ)
+    if (this.hangRunner) this.hangRunner.visible = false
     this.hangPath = [
-      new THREE.Vector3(this.sim.x, 1.38, this.sim.z),
-      new THREE.Vector3(doorX + 0.35, 1.38, doorZ),
-      new THREE.Vector3(15.4, 1.38, doorZ),
-      new THREE.Vector3(18.6, 1.38, 8.4),
+      new THREE.Vector3(this.sim.x, 1.36, this.sim.z),
+      new THREE.Vector3(doorX + 0.35, 1.36, doorZ),
+      new THREE.Vector3(15.4, 1.36, doorZ),
+      new THREE.Vector3(18.6, 1.36, 8.4),
     ]
     this.hangPathI = 0
-    this.hangAim = false
-    const fromHim = { x: this.doorHangX, y: 0.3, z: this.doorHangZ }
+    const fromHim = { x: body.position.x, y: 0.35, z: body.position.z }
     this.hangChaseSound = this.audio.playChaseSteps(fromHim, false)
+    this.audio.followChase(fromHim)
+    if (!this.audio.playClip('hangScream', { x: fromHim.x, y: 1.5, z: fromHim.z }, 1.8)) {
+      this.audio.play('scream', { x: fromHim.x, y: 1.5, z: fromHim.z }, { volume: 1.7 })
+    }
+    if (this.settings.cameraShake) this.trauma = Math.max(this.trauma, 0.7)
     this.audio.hush(3.2)
   }
 
-  private aimAtHangRunner(): void {
-    const runner = this.hangRunner
-    if (!runner) return
-    const dx = runner.position.x - this.sim.x
-    const dz = runner.position.z - this.sim.z
-    const dist = Math.hypot(dx, dz) || 0.001
-    this.sim.yaw = Math.atan2(dx, dz)
-    const eye = this.sim.y + 1.62
-    this.sim.pitch = Math.max(-0.35, Math.min(0.2, Math.atan2(1.48 - eye, dist)))
-  }
-
   private advanceHangChase(dt: number): void {
-    const runner = this.hangRunner
-    if (!runner || this.hangChase === 'done') return
-    const dx = this.sim.x - runner.position.x
-    const dz = this.sim.z - runner.position.z
-    const dist = Math.hypot(dx, dz) || 0.001
-    if (this.hangChase === 'behind') {
-      this.hangChaseT += dt
-      const fromHim = { x: this.doorHangX, y: 0.3, z: this.doorHangZ }
-      if (!this.hangChaseSound) this.hangChaseSound = this.audio.playChaseSteps(fromHim, false)
-      this.audio.followChase(fromHim)
-      if (this.hangChaseT >= 1.5) {
-        this.hangChase = 'run'
-        this.hangChaseT = 0
-        this.hangRoared = false
-        if (this.doorHangBody) this.doorHangBody.visible = false
-        if (this.doorHangRope) this.doorHangRope.visible = false
-        runner.position.set(this.doorHangX, 1.38, this.doorHangZ)
-        if (this.hangPath[0]) this.hangPath[0].set(this.sim.x, 1.38, this.sim.z)
-        runner.visible = true
-        this.hangAim = true
-        this.aimAtHangRunner()
-      }
-      return
-    }
+    const runner = this.doorHangBody
+    if (!runner || this.hangChase !== 'run') return
     this.hangChaseT += dt
-    if (this.hangChase === 'run' && !this.hangRoared) {
-      this.hangRoared = true
-      const at = { x: runner.position.x, y: 1.5, z: runner.position.z }
-      if (!this.audio.playClip('hangScream', at, 1.8)) this.audio.play('scream', at, { volume: 1.7 })
-      if (this.settings.cameraShake) this.trauma = Math.max(this.trauma, 0.7)
-    }
+    const mouth = { x: runner.position.x, y: 0.35, z: runner.position.z }
+    if (!this.hangChaseSound) this.hangChaseSound = this.audio.playChaseSteps(mouth, false)
     const target = this.hangPath[this.hangPathI]
     if (!target) {
       runner.visible = false
-      runner.scale.setScalar(1)
-      this.hangAim = false
       this.hangChase = 'done'
       this.desired.set('door_rec_pat', 0)
       return
     }
+    if (this.hangPathI === 0) target.set(this.sim.x, 1.36, this.sim.z)
     const tx = target.x - runner.position.x
     const tz = target.z - runner.position.z
     const td = Math.hypot(tx, tz) || 0.001
-    const speed = 13.5
+    const speed = 8.5
     const step = Math.min(td, speed * dt)
     runner.position.x += (tx / td) * step
     runner.position.z += (tz / td) * step
-    runner.position.y = 1.38 + Math.abs(Math.sin((this.hangChaseT * speed / 1.2) * Math.PI)) * 0.07
-    runner.scale.setScalar(this.hangPathI === 0 ? 1.12 : 1)
-    if (td < 0.22) {
+    runner.position.y = 1.36 + Math.abs(Math.sin(this.hangChaseT * 11)) * 0.045
+    this.strideHanged(runner, this.hangChaseT)
+    if (this.hangPathI === 0 && (td < 1.1 || this.hangChaseT > 2.2)) {
+      this.hangPathI = 1
+      this.desired.set('door_rec_pat', 1)
+    } else if (this.hangPathI > 0 && td < 0.45) {
       this.hangPathI += 1
-      if (this.hangPathI === 1) this.desired.set('door_rec_pat', 1)
       if (this.hangPathI === 2) this.slamDoor('door_rec_pat')
     }
-    this.hangAim = this.hangPathI === 0 && dist < 3.4
     runner.visible = true
     runner.rotation.y = Math.atan2(tx, tz)
-    this.audio.followChase({ x: runner.position.x, y: 0.3, z: runner.position.z })
+    this.audio.followChase(mouth)
   }
 
-  /** Five seconds after the butcher room, a figure drops on a short rope and stays there. */
+  private strideHanged(body: THREE.Object3D, t: number): void {
+    const swing = Math.sin(t * 11) * 0.7
+    const armL = body.getObjectByName('hang-arm-l')
+    const armR = body.getObjectByName('hang-arm-r')
+    const legL = body.getObjectByName('hang-leg-l')
+    const legR = body.getObjectByName('hang-leg-r')
+    const torso = body.getObjectByName('hang-torso')
+    if (armL) armL.rotation.x = swing
+    if (armR) armR.rotation.x = -swing
+    if (legL) legL.rotation.x = -swing * 0.85
+    if (legR) legR.rotation.x = swing * 0.85
+    if (torso) torso.rotation.x = 0.18
+  }
+
+  /** Drops from a fixed beam in the middle of the room, where the doorway can see him. */
   private beginHang(): void {
-    const fx = Math.sin(this.sim.yaw)
-    const fz = Math.cos(this.sim.yaw)
-    this.hangX = Math.min(47.15, Math.max(36.85, this.sim.x + fx * 1.5))
-    this.hangZ = Math.min(11.15, Math.max(0.85, this.sim.z + fz * 1.5))
+    if (this.hangPhase !== 'off') return
+    if ((this.snap.events?.beats ?? []).includes('slag_hang_done')) return
+    this.hangX = 41.2
+    this.hangZ = 6.05
     this.scareDim = 1
     this.hangPhase = 'fall'
     this.hangT = 0
@@ -4429,7 +5835,7 @@ export class Game {
     this.hangBang = false
     if (this.hangBody) {
       this.hangBody.visible = true
-      this.hangBody.position.set(this.hangX, 3.15, this.hangZ)
+      this.hangBody.position.set(this.hangX, 3.32, this.hangZ)
       this.hangBody.rotation.y = Math.atan2(this.sim.x - this.hangX, this.sim.z - this.hangZ)
     }
     if (this.hangRope) this.hangRope.visible = true
@@ -4450,16 +5856,17 @@ export class Game {
       this.stepHangFlee(dt)
       return
     }
-    const fall = 0.18
-    const start = 3.2
+    const fall = 0.32
+    const start = 3.32
     const end = 1.84
     let neck = end
     if (this.hangT < fall) {
       const u = this.hangT / fall
-      neck = start + (end - start) * u * u * u
+      neck = start + (end - start) * u * u
     } else if (!this.hangBang) {
       this.hangBang = true
       this.hangPhase = 'hung'
+      this.hangFallIn = 2
       const at = { x: this.hangX, y: 1.2, z: this.hangZ }
       this.audio.play('doorSlam', at, { volume: 1.6 })
       if (this.settings.cameraShake) this.trauma = Math.max(this.trauma, 0.55)
@@ -4485,7 +5892,10 @@ export class Game {
       }
     }
     if (this.hangCryOn) this.audio.tickBodyCry({ x: this.hangX, y: this.hangBody.position.y + 0.15, z: this.hangZ })
-    if (this.hangPhase === 'hung' && this.hangFallIn === 0) this.beginHangFeet()
+    if (this.hangPhase === 'hung') {
+      this.hangFallIn = Math.max(0, this.hangFallIn - dt)
+      if (this.hangFallIn === 0) this.beginHangFeet()
+    }
   }
 
   /** Drops off the rope onto both feet, then faces the player. */
@@ -4500,7 +5910,7 @@ export class Game {
 
   private stepHangFeet(): void {
     if (!this.hangBody) return
-    const drop = 0.28
+    const drop = 0.16
     const u = Math.min(1, this.hangT / drop)
     const ease = u * u
     const neck = 1.84 + (1.28 - 1.84) * ease
@@ -4553,6 +5963,8 @@ export class Game {
       this.hangBody.visible = false
       this.hangPhase = 'off'
       this.desired.set('door_slag_trappe', 0)
+      const beats = this.snap.events?.beats
+      if (beats && !beats.includes('slag_hang_done')) beats.push('slag_hang_done')
       return
     }
     const dx = target.x - this.hangBody.position.x
@@ -4652,98 +6064,7 @@ export class Game {
   }
 
   private buildViewmodel(): THREE.Group {
-    const root = new THREE.Group()
-    const housing = new THREE.Group()
-    housing.name = 'TorchShell_ProceduralFallback'
-    root.add(housing)
-    const skin = new THREE.MeshStandardMaterial({ color: '#c9aa90', roughness: 0.72, emissive: '#3a2a22', emissiveIntensity: 0.08, depthTest: false })
-    const bodyMat = new THREE.MeshStandardMaterial({ color: '#2c2a28', roughness: 0.46, metalness: 0.55, emissive: '#0c0b0a', emissiveIntensity: 0.04, depthTest: false })
-    const headMat = new THREE.MeshStandardMaterial({ color: '#8d8983', roughness: 0.34, metalness: 0.72, emissive: '#1a1917', emissiveIntensity: 0.05, depthTest: false })
-    const lensMat = new THREE.MeshStandardMaterial({ color: '#d9c7a4', roughness: 0.18, metalness: 0.15, emissive: '#f0ddb8', emissiveIntensity: 0.35, depthTest: false })
-    const mark = (mesh: THREE.Object3D) => {
-      mesh.frustumCulled = false
-      mesh.renderOrder = 3
-      mesh.traverse((child) => {
-        child.frustumCulled = false
-        child.renderOrder = 3
-      })
-      return mesh
-    }
-    // Cylinder axis is local Y. Rotating X by 90° sends the head toward -Z, into the scene.
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 0.22, 16), bodyMat)
-    body.rotation.x = Math.PI / 2
-    body.position.z = 0.01
-    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.029, 0.029, 0.07, 12), headMat)
-    grip.rotation.x = Math.PI / 2
-    grip.position.z = 0.04
-    const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.032, 0.07, 20), headMat)
-    bezel.rotation.x = Math.PI / 2
-    bezel.position.z = -0.13
-    const lens = new THREE.Mesh(new THREE.CircleGeometry(0.036, 24), lensMat)
-    lens.position.z = -0.168
-    lens.rotation.y = Math.PI
-    const nub = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.02, 0.018), headMat)
-    nub.position.set(0, 0.03, 0.02)
-    const forearm = rod(v(0.12, -0.14, 0.16), v(0.03, -0.04, 0.04), 0.04, 0.028, skin)
-    const palm = ball(v(0.02, -0.02, -0.01), 0.034, skin)
-    const thumb = rod(v(0.04, -0.01, 0.02), v(0.01, 0.03, -0.06), 0.013, 0.01, skin)
-    housing.add(mark(body), mark(grip), mark(bezel), mark(lens), mark(nub))
-    root.add(mark(forearm), mark(palm), mark(thumb))
-    for (let i = 0; i < 3; i++) {
-      const z = -0.01 - i * 0.04
-      root.add(mark(rod(v(0.03, -0.01, z), v(-0.015, 0.028, z - 0.015), 0.011, 0.008, skin)))
-    }
-    // Visual-only torch polish: machined aluminium collars, a rubber
-    // knurled grip, glass optic, mount screws and wrist strap. None of these
-    // meshes participate in picking, physics, light state or game rules.
-    const gripMat = new THREE.MeshStandardMaterial({
-      color: '#242728', metalness: 0.18, roughness: 0.93, depthTest: false,
-    })
-    const collarMat = new THREE.MeshStandardMaterial({
-      color: '#8d8471', metalness: 0.85, roughness: 0.40, depthTest: false,
-    })
-    const opticMat = new THREE.MeshPhysicalMaterial({
-      color: '#dad3b9', metalness: 0.08, roughness: 0.22,
-      transparent: true, opacity: 0.86, depthTest: false,
-    })
-    for (let i = 0; i < 5; i++) {
-      const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.031, 0.031, 0.011, 24), gripMat)
-      rib.rotation.x = Math.PI / 2
-      rib.position.z = 0.0 + i * 0.020
-      housing.add(mark(rib))
-    }
-    for (const [z, radius, width] of [
-      [-0.125, 0.036, 0.015],
-      [-0.173, 0.044, 0.010],
-      [-0.117, 0.031, 0.009],
-    ] as const) {
-      const collar = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, width, 24), collarMat)
-      collar.rotation.x = Math.PI / 2
-      collar.position.z = z
-      housing.add(mark(collar))
-    }
-    const optic = new THREE.Mesh(new THREE.CircleGeometry(0.028, 24), opticMat)
-    optic.rotation.y = Math.PI
-    optic.position.z = -0.187
-    housing.add(mark(optic))
-    for (let i = 0; i < 4; i++) {
-      const angle = (i / 4) * Math.PI * 2
-      const screw = new THREE.Mesh(new THREE.SphereGeometry(0.0032, 7, 5), gripMat)
-      screw.position.set(Math.cos(angle) * 0.037, Math.sin(angle) * 0.037, -0.182)
-      housing.add(mark(screw))
-    }
-    const strap = new THREE.Mesh(new THREE.TorusGeometry(0.037, 0.004, 5, 18), gripMat)
-    strap.rotation.y = Math.PI / 2
-    strap.position.set(0.002, -0.037, 0.085)
-    housing.add(mark(strap))
-    const wrist = rod(v(0.18, -0.19, 0.17), v(0.115, -0.145, 0.135), 0.057, 0.049, gripMat)
-    root.add(mark(wrist))
-    // Visually less intrusive on a 16:9 viewport; the spotlight position and
-    // gameplay battery/brightness calculations remain unchanged.
-    root.scale.setScalar(0.81)
-    // Asynchronously replace ONLY the metal shell with a vetted local
-    // scanned 3D model. Player hands, movement, light and battery are unchanged.
-    replaceCameraFlashlightV5(root, housing)
+    const root = buildHandTorch()
     root.renderOrder = 3
     return root
   }
@@ -4897,6 +6218,11 @@ export class Game {
     return Math.hypot(this.camera.position.x - x, this.camera.position.z - z)
   }
 
+  /** Photos arrive after the world is already up, so the menu does not wait on them. */
+  applySurfacePhotos(photos: Map<string, SurfaceSet>): void {
+    this.built.photoSlots = applySurfacePhotos(this.built.materials, photos)
+  }
+
   private resize(): void {
     const w = window.innerWidth
     const h = window.innerHeight
@@ -4976,7 +6302,7 @@ export class Game {
 
   /** Called by main with the real UI hooks already constructed around this game. */
   handle(action: string, extra?: number | string): void {
-    if (action === 'new') this.newGame()
+    if (action === 'new') this.newGame(typeof extra === 'string' ? extra : undefined)
     else if (action === 'continue') {
       const save = latestSave(this.storage)
       if (save) this.applySnapshot(save.snapshot)
@@ -5025,7 +6351,10 @@ export class Game {
     } else if (action === 'use') this.useSelected()
     else if (action === 'drop') this.dropSelected()
     else if (action === 'closeEx') this.setMode(this.snap.playTime > 0 && !this.ended ? 'playing' : 'menu')
-    else if (action === 'hall' && typeof extra === 'string') this.answerHall(extra)
+    else if (action === 'hall' && typeof extra === 'string') {
+      if (this.weepAsk) this.answerWeep(extra)
+      else this.answerHall(extra)
+    }
     else if (action === 'digit' && typeof extra === 'string') {
       if (this.code.length < 4) this.code += extra
       this.paintCodePad()
@@ -5210,25 +6539,6 @@ export class Game {
       measureBed: () => game.audio.measureBed(),
     }
   }
-}
-
-function v(x: number, y: number, z: number): THREE.Vector3 {
-  return new THREE.Vector3(x, y, z)
-}
-
-function rod(a: THREE.Vector3, b: THREE.Vector3, r0: number, r1: number, mat: THREE.Material): THREE.Mesh {
-  const dir = new THREE.Vector3().subVectors(b, a)
-  const len = Math.max(0.001, dir.length())
-  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r0, r1, len, 12), mat)
-  mesh.position.copy(a).lerp(b, 0.5)
-  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize())
-  return mesh
-}
-
-function ball(p: THREE.Vector3, r: number, mat: THREE.Material): THREE.Mesh {
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 8), mat)
-  mesh.position.copy(p)
-  return mesh
 }
 
 function blankSim(): SimPlayer {

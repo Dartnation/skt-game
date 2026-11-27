@@ -212,16 +212,24 @@ export function buildHanged(): { body: THREE.Group; rope: THREE.Mesh } {
 
   const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.4, 4, 8), cloth)
   torso.position.y = -0.36
+  torso.name = 'hang-torso'
   body.add(torso)
-
   for (const side of [-1, 1]) {
+    const armPivot = new THREE.Group()
+    armPivot.name = side < 0 ? 'hang-arm-l' : 'hang-arm-r'
+    armPivot.position.set(side * 0.2, -0.16, 0.02)
     const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.46, 3, 6), cloth)
-    arm.position.set(side * 0.2, -0.4, 0.02)
-    arm.rotation.z = side * 0.12
-    body.add(arm)
+    arm.position.y = -0.24
+    arm.rotation.z = side * 0.08
+    armPivot.add(arm)
+    body.add(armPivot)
+    const legPivot = new THREE.Group()
+    legPivot.name = side < 0 ? 'hang-leg-l' : 'hang-leg-r'
+    legPivot.position.set(side * 0.07, -0.62, 0.01)
     const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.58, 3, 6), cloth)
-    leg.position.set(side * 0.07, -0.92, 0.01)
-    body.add(leg)
+    leg.position.y = -0.3
+    legPivot.add(leg)
+    body.add(legPivot)
   }
 
   const noose = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.008, 6, 14), ropeMat)

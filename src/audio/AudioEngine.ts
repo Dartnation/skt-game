@@ -96,6 +96,21 @@ export class AudioEngine {
   private bedBase = 0.4
   private gameBedBase = 0.4
   private menuBedBase = 0.4
+  private room2Base = 0.4
+  /** Equal-power crossfade. 0 is the hospital bed, 1 is the room 2 bed. */
+  private roomMix = 0
+  private roomTarget = 0
+  private roomWanted = false
+  private mainGain: GainNode | null = null
+  private roomGain: GainNode | null = null
+  private roomBed: AudioBufferSourceNode | null = null
+  private roomRunning = false
+  private discoOn = false
+  private discoLoading: Promise<AudioBuffer | null> | null = null
+  private discoSrc: AudioBufferSourceNode | null = null
+  private discoAmp: GainNode | null = null
+  private discoPan: StereoPannerNode | null = null
+  private discoAt: Vec3 = { x: 17.2, y: 5.4, z: 5.7 }
   private prevState = ''
   private queue: PlayReq[] = []
   private epoch = 1
@@ -158,6 +173,12 @@ export class AudioEngine {
     analyser.channelCount = 1
     analyser.channelCountMode = 'explicit'
     analyser.channelInterpretation = 'speakers'
+    const mainBed = ctx.createGain()
+    const roomBed = ctx.createGain()
+    mainBed.gain.value = 1
+    roomBed.gain.value = 0
+    mainBed.connect(bed)
+    roomBed.connect(bed)
     bed.connect(master)
     steps.connect(master)
     sfx.connect(master)
@@ -167,6 +188,8 @@ export class AudioEngine {
     limiter.connect(ctx.destination)
     this.master = master
     this.bedGain = bed
+    this.mainGain = mainBed
+    this.roomGain = roomBed
     this.stepGain = steps
     this.sfxGain = sfx
     this.scareGain = scare
@@ -180,12 +203,16 @@ export class AudioEngine {
       this.mark(`state:${now}`)
       if (now === 'running' && this.prevState !== 'running') {
         this.bedRunning = false
+        this.roomRunning = false
         this.ensureBed()
+        this.ensureRoomBed()
         this.flush()
       }
       if (now !== 'running') {
         this.bedRunning = false
+        this.roomRunning = false
         this.stopBed()
+        this.stopRoomBed()
       }
       this.prevState = now
     }
@@ -347,6 +374,10 @@ export class AudioEngine {
       stairGhost: 'spoegelse-trappe.mp3',
       hangLaugh: 'griner-og-loeber.mp3',
       stairLaugh: 'trappe-grin.mp3',
+      cowMoo: 'ko-lyd.mp3',
+      opGhost: 'spoegelse-op.wav',
+      feelGood: 'i-feel-good.mp3',
+      djStop: 'dj-stop.mp3',
     } as const
     for (const id of Object.keys(files) as Array<keyof typeof files>) {
       try {
@@ -356,7 +387,8 @@ export class AudioEngine {
         if (bytes.byteLength < 1000) continue
         const decoded = await ctx.decodeAudioData(bytes.slice(0))
         if (decoded.duration < 0.2) continue
-        this.buffers.set(id, decoded)
+        const audio = id === 'opGhost' ? trimTail(ctx, decoded, 2) : decoded
+        this.buffers.set(id, audio)
         this.mark('load-ok:' + id)
       } catch {
         this.mark('load-fail:' + id)
@@ -366,22 +398,28 @@ export class AudioEngine {
   }
 
   /** One recorded clip, placed in the room. Returns its length, or 0 until it can play. */
-  playClip(id: 'hangDrop' | 'cornerCry' | 'creakDoor' | 'jumpScare' | 'hangScream' | 'stairGhost' | 'hangLaugh' | 'stairLaugh', pos: Vec3, volume = 1, track = false): number {
+  playClip(id: 'hangDrop' | 'cornerCry' | 'creakDoor' | 'jumpScare' | 'hangScream' | 'stairGhost' | 'hangLaugh' | 'stairLaugh' | 'cowMoo' | 'opGhost' | 'feelGood' | 'djStop', pos: Vec3, volume = 1, track = false): number {
     this.ensure()
     const ctx = this.ctx
     const buffer = this.buffers.get(id)
     const shock = id === 'hangDrop' || id === 'jumpScare' || id === 'hangScream'
     const overhead = id === 'stairGhost'
-    const bus = shock || id === 'stairLaugh' ? (this.scareGain ?? this.sfxGain) : this.sfxGain
+    const ghost = id === 'opGhost'
+    const song = id === 'feelGood'
+    const cut = id === 'djStop'
+    const bus = shock || id === 'stairLaugh' || ghost || song || cut ? (this.scareGain ?? this.sfxGain) : this.sfxGain
     if (!ctx || ctx.state !== 'running' || !buffer || !bus) return 0
     const distance = Math.hypot(pos.x - this.listenPos.x, pos.z - this.listenPos.z)
-    const placed = shock || overhead || id === 'stairLaugh' ? 1 : 1 / (1 + Math.max(0, distance - 0.8) * 0.16)
-    const loud = id === 'stairLaugh' ? 2.15 : shock ? 1.25 : overhead ? 1.85 : id === 'hangLaugh' ? 1.35 : 0.62
+    const placed = shock || overhead || id === 'stairLaugh' || ghost || song || cut ? 1 : 1 / (1 + Math.max(0, distance - 0.8) * 0.16)
+    const loud = song ? 2.35 : cut ? 2.05 : ghost ? 1.55 : id === 'stairLaugh' ? 2.15 : shock ? 1.25 : overhead ? 1.85 : id === 'hangLaugh' ? 1.35 : 0.62
     const gain = normalisedGain(bufferPeak(buffer), loud * Math.max(0, volume)) * placed
-    if (shock || id === 'stairLaugh') this.shockBed(id === 'hangDrop' ? 3.2 : id === 'stairLaugh' ? 2.8 : 2.4)
+    if (song) this.shockBed(Math.min(8, buffer.duration + 0.25))
+    else if (cut) this.shockBed(Math.min(3, buffer.duration + 0.15))
+    else if (ghost) this.shockBed(buffer.duration + 0.2)
+    else if (shock || id === 'stairLaugh') this.shockBed(id === 'hangDrop' ? 3.2 : id === 'stairLaugh' ? 2.8 : 2.4)
     if (overhead) this.hush(Math.min(7, buffer.duration + 0.4))
     this.trackNext = track
-    const played = this.fire(buffer, bus, gain, 1, pos, shock || id === 'stairLaugh', undefined, overhead ? 0.08 : 1, id === 'hangScream')
+    const played = this.fire(buffer, bus, gain, 1, pos, shock || id === 'stairLaugh' || ghost || song || cut, undefined, overhead ? 0.08 : 1, id === 'hangScream')
     this.trackNext = false
     if (!played) return 0
     return buffer.duration
@@ -654,7 +692,7 @@ export class AudioEngine {
     const ctx = this.ctx
     if (!ctx) return
     const keys = (Object.keys(CLIP_FILES) as ClipKey[]).sort((a, b) => {
-      const rank = (key: ClipKey) => (key === 'menuBed' || key === 'bed' ? 0 : 1)
+      const rank = (key: ClipKey) => (key === 'menuBed' || key === 'bed' || key === 'room2Bed' ? 0 : 1)
       return rank(a) - rank(b)
     })
     for (const key of keys) {
@@ -666,8 +704,9 @@ export class AudioEngine {
           if (raw.byteLength < 64) throw new Error(`tom fil (${raw.byteLength} bytes)`)
           const audio = await ctx.decodeAudioData(raw.slice(0))
           if (audio.length < 32) throw new Error('decode gav stilhed')
-          if (key === 'bed' || key === 'menuBed') {
+          if (key === 'bed' || key === 'menuBed' || key === 'room2Bed') {
             if (key === 'menuBed') this.buffers.set('menuBed', trimLoop(ctx, audio, 11, 2.2))
+            else if (key === 'room2Bed') this.buffers.set('room2Bed', seamLoop(audio))
             else this.buffers.set('bed', audio)
             this.tuneBed()
             const active = this.bedKind === 'menu' ? 'menuBed' : 'bed'
@@ -675,6 +714,7 @@ export class AudioEngine {
               this.bedRunning = false
               this.ensureBed()
             }
+            if (key === 'room2Bed' && this.roomWanted) this.roomTarget = this.bedKind === 'menu' ? 0 : 1
           } else if (key === 'step') {
             this.buffers.set('step', audio)
             this.slices = this.cutSteps(audio)
@@ -805,6 +845,99 @@ export class AudioEngine {
     this.mark('hush')
   }
 
+  /** The club track stays off the startup path. It is several megabytes decoded. */
+  private loadDiscoSong(): Promise<AudioBuffer | null> {
+    const ready = this.buffers.get('temperature')
+    if (ready) return Promise.resolve(ready)
+    if (this.discoLoading) return this.discoLoading
+    const ctx = this.ctx
+    if (!ctx) return Promise.resolve(null)
+    this.discoLoading = (async () => {
+      try {
+        const response = await fetch(import.meta.env.BASE_URL + 'audio/temperature.mp3')
+        if (!response.ok) {
+          this.discoLoading = null
+          return null
+        }
+        const bytes = await response.arrayBuffer()
+        if (bytes.byteLength < 1000) {
+          this.discoLoading = null
+          return null
+        }
+        const decoded = await ctx.decodeAudioData(bytes.slice(0))
+        if (decoded.duration < 0.2) {
+          this.discoLoading = null
+          return null
+        }
+        this.buffers.set('temperature', decoded)
+        return decoded
+      } catch {
+        this.discoLoading = null
+        this.mark('load-fail:temperature')
+        return null
+      }
+    })()
+    return this.discoLoading
+  }
+
+  /** Loops the laboratorium track and keeps the horror bed under it. */
+  startDisco(pos: Vec3): boolean {
+    this.ensure()
+    const ctx = this.ctx
+    const buffer = this.buffers.get('temperature')
+    const bus = this.scareGain ?? this.sfxGain
+    if (!buffer) {
+      void this.loadDiscoSong()
+      return false
+    }
+    if (!ctx || ctx.state !== 'running' || !bus) return false
+    this.discoAt = pos
+    if (this.discoOn && this.discoSrc) return true
+    const src = ctx.createBufferSource()
+    src.buffer = buffer
+    src.loop = true
+    const amp = ctx.createGain()
+    const gain = normalisedGain(bufferPeak(buffer), 1.15)
+    const t = ctx.currentTime
+    amp.gain.setValueAtTime(0.0001, t)
+    amp.gain.linearRampToValueAtTime(gain, t + 0.35)
+    const pan = ctx.createStereoPanner()
+    pan.pan.value = this.panOf(pos, 1)
+    src.connect(amp)
+    amp.connect(pan)
+    pan.connect(bus)
+    src.start(t)
+    this.discoSrc = src
+    this.discoAmp = amp
+    this.discoPan = pan
+    this.discoOn = true
+    return true
+  }
+
+  stopDisco(): void {
+    const ctx = this.ctx
+    const src = this.discoSrc
+    const amp = this.discoAmp
+    this.discoOn = false
+    this.discoSrc = null
+    this.discoAmp = null
+    this.discoPan = null
+    if (ctx && src && amp) {
+      const t = ctx.currentTime
+      amp.gain.cancelScheduledValues(t)
+      amp.gain.setValueAtTime(Math.max(0.0001, amp.gain.value), t)
+      amp.gain.linearRampToValueAtTime(0.0001, t + 0.4)
+      try { src.stop(t + 0.45) } catch { /* already stopped */ }
+    }
+    this.applyRoomMix()
+  }
+
+  private duckForDisco(): void {
+    if (this.discoPan) this.discoPan.pan.value = this.panOf(this.discoAt, 0.35)
+    if (this.mainGain) this.mainGain.gain.value = 0.02
+    if (this.roomGain) this.roomGain.gain.value = 0.02
+  }
+
   /** Drops the bed under a shock so the hit sits clearly above the music. */
   shockBed(seconds = 2.6): void {
     const ctx = this.ctx
@@ -855,6 +988,11 @@ export class AudioEngine {
     this.stopLive()
     this.holdAmbience(2.4)
     this.bedRunning = false
+    this.roomTarget = 0
+    this.roomMix = 0
+    this.roomWanted = false
+    this.applyRoomMix()
+    this.stopRoomBed()
     this.ensureBed()
     this.mark(`scene:${this.epoch}`)
   }
@@ -896,7 +1034,16 @@ export class AudioEngine {
     this.nextEnvironmentalCue = (this.ctx?.currentTime ?? 0) + 3.2
   }
 
-  update(_dt: number): void {
+  /** The horror bed plays from the patient hall onward. Only reception keeps the first bed. */
+  setRoomBed(on: boolean): void {
+    this.roomWanted = on
+    const next = on && this.bedKind !== 'menu' && this.buffers.has('room2Bed') ? 1 : 0
+    this.roomTarget = next
+  }
+
+  update(dt: number): void {
+    this.stepRoomBed(dt)
+    if (this.discoOn) this.duckForDisco()
     this.settleFade()
     const ctx = this.ctx
     if (!ctx || ctx.state !== 'running' || this.muted) return
@@ -1169,6 +1316,12 @@ export class AudioEngine {
     }
     this.bedRunning = false
     this.stopBed()
+    if (menu) {
+      this.roomTarget = 0
+      this.roomMix = 0
+      this.applyRoomMix()
+      this.stopRoomBed()
+    }
     this.applyGains()
     this.ensureBed()
   }
@@ -1182,7 +1335,7 @@ export class AudioEngine {
     const src = ctx.createBufferSource()
     src.buffer = buf
     src.loop = true
-    src.connect(this.bedGain)
+    src.connect(this.mainGain ?? this.bedGain)
     src.start(ctx.currentTime)
     this.bed = src
     this.bedRunning = true
@@ -1211,7 +1364,60 @@ export class AudioEngine {
     const menu = this.buffers.get('menuBed')
     if (menu) this.menuBedBase = musicBedGain(bufferRms(menu), bufferPeak(menu))
     this.bedBase = this.bedKind === 'menu' ? this.menuBedBase : this.gameBedBase
+    const room = this.buffers.get('room2Bed')
+    if (room) this.room2Base = musicBedGain(bufferRms(room), bufferPeak(room)) * 0.84
+    this.applyRoomMix()
     this.applyGains()
+  }
+
+  /** Equal-power crossfade over 3.6s, eased so the join is not a cut. */
+  private stepRoomBed(dt: number): void {
+    if (this.roomWanted && this.roomTarget === 0 && this.bedKind !== 'menu' && this.buffers.has('room2Bed')) {
+      this.roomTarget = 1
+    }
+    if (this.roomMix !== this.roomTarget) {
+      const step = Math.max(0, dt) / 3.6
+      this.roomMix = this.roomMix < this.roomTarget
+        ? Math.min(this.roomTarget, this.roomMix + step)
+        : Math.max(this.roomTarget, this.roomMix - step)
+      this.applyRoomMix()
+    }
+    if (this.roomMix > 0.001) this.ensureRoomBed()
+    else this.stopRoomBed()
+  }
+
+  private applyRoomMix(): void {
+    const eased = this.roomMix * this.roomMix * (3 - 2 * this.roomMix)
+    const main = Math.cos(eased * Math.PI / 2)
+    const room = Math.sin(eased * Math.PI / 2)
+    const balance = this.bedBase > 0.0001 ? this.room2Base / this.bedBase : 1
+    if (this.mainGain) this.mainGain.gain.value = main
+    if (this.roomGain) this.roomGain.gain.value = room * balance
+  }
+
+  private ensureRoomBed(): void {
+    if (this.roomRunning || this.heldQuiet) return
+    const ctx = this.ctx
+    const buf = this.buffers.get('room2Bed')
+    const dest = this.roomGain
+    if (!ctx || ctx.state !== 'running' || !buf || !dest) return
+    this.stopRoomBed()
+    const src = ctx.createBufferSource()
+    src.buffer = buf
+    src.loop = true
+    src.connect(dest)
+    src.start(ctx.currentTime)
+    this.roomBed = src
+    this.roomRunning = true
+    this.mark('room2-bed')
+  }
+
+  private stopRoomBed(): void {
+    if (!this.roomBed) return
+    try { this.roomBed.stop() } catch { /* not started */ }
+    try { this.roomBed.disconnect() } catch { /* already gone */ }
+    this.roomBed = null
+    this.roomRunning = false
   }
 
   private applyGains(): void {
@@ -1304,6 +1510,37 @@ function bufferRms(buffer: AudioBuffer): number {
   let rms = 0
   for (let c = 0; c < buffer.numberOfChannels; c++) rms = Math.max(rms, signalRms(buffer.getChannelData(c)))
   return rms
+}
+
+/** Drops the last seconds and fades the new end so the cut does not click. */
+function trimTail(ctx: AudioContext, src: AudioBuffer, cutSec: number): AudioBuffer {
+  const keep = Math.max(0.4, src.duration - cutSec)
+  const length = Math.max(1, Math.min(src.length, Math.floor(src.sampleRate * keep)))
+  const out = ctx.createBuffer(src.numberOfChannels, length, src.sampleRate)
+  const fade = Math.min(Math.floor(src.sampleRate * 0.06), Math.floor(length / 6))
+  for (let c = 0; c < src.numberOfChannels; c++) {
+    const from = src.getChannelData(c)
+    const to = out.getChannelData(c)
+    to.set(from.subarray(0, length))
+    for (let i = 0; i < fade; i++) to[length - fade + i] *= 1 - (i + 1) / fade
+  }
+  return out
+}
+
+/** Ramps the loop tail onto the first sample so the repeat does not click. */
+function seamLoop(src: AudioBuffer, fadeSec = 0.08): AudioBuffer {
+  const n = Math.min(Math.floor(src.sampleRate * fadeSec), Math.floor(src.length / 8))
+  if (n < 8) return src
+  for (let c = 0; c < src.numberOfChannels; c++) {
+    const data = src.getChannelData(c)
+    const head = data[0]
+    for (let i = 0; i < n; i++) {
+      const w = (i + 1) / n
+      const at = data.length - n + i
+      data[at] = data[at] * (1 - w) + head * w
+    }
+  }
+  return src
 }
 
 function cueBuffer(ctx: AudioContext, kind: Kind): AudioBuffer {

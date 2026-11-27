@@ -24,9 +24,10 @@ describe('opgave før næste rum', () => {
     expect(roomDoorBlock('reception', 'door_rec_pat', snap)).toBeNull()
   })
 
-  it('holder også døren tilbage lukket, indtil opgaven er løst', () => {
+  it('holder næste dør lukket og lader vejen tilbage stå åben', () => {
     const snap = createNewGame()
-    expect(roomDoorBlock('patientgang', 'door_rec_pat', snap)).toBeTruthy()
+    expect(roomDoorBlock('patientgang', 'door_rec_pat', snap)).toBeNull()
+    expect(roomDoorBlock('patientgang', 'door_pat_op', snap)).toBeTruthy()
     snap.readIds.push('code_1243')
     expect(roomDoorBlock('patientgang', 'door_rec_pat', snap)).toBeNull()
     expect(roomDoorBlock('operationsstue', 'door_op_slag', snap)).toBeTruthy()
@@ -51,5 +52,14 @@ describe('opgave før næste rum', () => {
     expect(roomMission('slagterum', open)?.text).toContain('nøglen')
     const done = { ...snap, beats: ['slag_sheet', 'slag_code', 'slag_key'] }
     expect(roomDoorBlock('slagterum', 'door_slag_trappe', done)).toBeNull()
+  })
+
+  it('skifter personalerummet til manden i hjørnet', () => {
+    const snap = createNewGame()
+    expect(roomMission('personalerum', snap)?.text).toContain('hjørnet')
+    expect(roomDoorBlock('personalerum', 'door_obd_pers', snap)).toBeTruthy()
+    const answered = { ...snap, beats: ['pers_weep'] }
+    expect(roomMission('personalerum', answered)?.done).toBe(true)
+    expect(roomDoorBlock('personalerum', 'door_obd_pers', answered)).toBeNull()
   })
 })

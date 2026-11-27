@@ -291,9 +291,9 @@ export function addCinematicArtV3(scene: THREE.Scene, rooms: RoomDef[], props: P
             0.016, 0.009, 0.016)
         }
         // Reception lamp, paperwork and metal bell on the counter top.
-        b(r, 'brass', 4.65, 1.19, 9.56, 0.22, 0.025, 0.18)
-        tube(r, 'brass', 4.65, 1.39, 9.56, 0.017, 0.38)
-        place(r, 'orb', 'warm', 4.65, 1.59, 9.55, 0.34, 0.14, 0.22)
+        b(r, 'brass', 4.65, 1.19, 9.56, 0.14, 0.02, 0.12)
+        tube(r, 'brass', 4.65, 1.32, 9.56, 0.012, 0.22)
+        place(r, 'orb', 'warm', 4.65, 1.44, 9.56, 0.16, 0.06, 0.16)
         folder(r, 3.65, 1.17, 9.68, 8)
         folder(r, 4.12, 1.17, 9.66, 5)
         place(r, 'orb', 'brass', 4.95, 1.23, 9.22, 0.18, 0.10, 0.18)

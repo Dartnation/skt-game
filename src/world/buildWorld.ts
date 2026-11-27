@@ -1,6 +1,7 @@
 import { distXZ, type Vec3 } from '../core/math'
 import type { NavGrid, NavNode } from '../ai/Pathfinding'
 import { segmentHitsAABB, type AABB } from '../physics/Collision'
+import { discoColliders, discoFloorY } from './labDisco'
 import {
   CELL,
   CONNECTIONS,
@@ -95,6 +96,7 @@ export function buildWorld(): World {
   const doors = buildDoors()
   const walls = buildWalls(doors)
   const colliders = collidersFrom(walls)
+  colliders.push(...discoColliders())
   const nav = buildNav(doors, colliders)
   const lights = buildLights()
   return {
@@ -634,6 +636,8 @@ export function stairHeight(stair: StairDef, x: number, z: number): number | nul
 
 export function sampleFloorY(world: World, x: number, z: number, currentY: number): number | null {
   const step = 0.5
+  const disco = discoFloorY(x, z, currentY)
+  if (disco !== null && disco <= currentY + step && disco >= currentY - 1.4) return disco
   for (const s of world.stairs) {
     const h = stairHeight(s, x, z)
     // The ramp only carries you if your feet are already on it.

@@ -1,12 +1,14 @@
 import type { Settings } from '../systems/Settings'
 import type { SaveData } from '../systems/SaveSystem'
 import type { ItemDef } from '../systems/catalog'
+import { START_ROOMS } from '../systems/startRoom'
 import type { EndingId } from '../systems/Story'
 import { endingCopy } from '../systems/Story'
 import { itemArtwork } from './ItemArtwork'
 
 export interface UIHooks {
   newGame: () => void
+  startHere: (roomId: string) => void
   continue: () => void
   openLoad: () => void
   openSave: () => void
@@ -57,7 +59,19 @@ export class UI {
     const on = (id: string, fn: () => void) => {
       this.root.querySelector(id)?.addEventListener('click', fn)
     }
-    on('#btn-new', h.newGame)
+    on('#btn-new', () => this.askStart(this.startRoom()))
+    this.fillStartRooms()
+    const startRoom = this.root.querySelector('#start-room') as HTMLSelectElement | null
+    startRoom?.addEventListener('change', () => {
+      if (this.suppressRoom || !startRoom) return
+      const next = startRoom.value
+      this.suppressRoom = true
+      startRoom.value = this.keptRoom
+      this.suppressRoom = false
+      this.askStart(next)
+    })
+    on('#start-yes', () => this.confirmStart())
+    on('#start-no', () => this.cancelStart())
     on('#btn-continue', h.continue)
     on('#btn-load', h.openLoad)
     on('#btn-settings', h.settings)
@@ -257,6 +271,66 @@ export class UI {
     this.q('#hurt').style.opacity = String(Math.max(0, Math.min(1, amount)))
   }
 
+  /** The room chosen on the start screen. Reception means a normal new game. */
+  startRoom(): string {
+    const select = this.root.querySelector('#start-room') as HTMLSelectElement | null
+    return select?.value || 'reception'
+  }
+
+  private keptRoom = 'reception'
+  private pendingRoom = ''
+  private suppressRoom = false
+
+  private askStart(roomId: string): void {
+    const room = START_ROOMS.find((item) => item.id === roomId) ?? START_ROOMS[0]
+    this.pendingRoom = room.id
+    this.q('#start-ask-title').textContent = `Vil du starte i ${room.name}?`
+    this.q('#start-ask-body').textContent = room.id === 'reception'
+      ? 'Et nyt spil fra receptionen. Hver mission skal klares, før den næste dør åbner.'
+      : 'Du starter her. Missionen i det rum og videre skal klares, før dørene åbner. Dørene i rummene bag dig kan åbnes.'
+    this.q('#start-ask').classList.remove('hidden')
+  }
+
+  private confirmStart(): void {
+    const room = this.pendingRoom || 'reception'
+    this.keptRoom = room
+    this.pendingRoom = ''
+    this.suppressRoom = true
+    const select = this.root.querySelector('#start-room') as HTMLSelectElement | null
+    if (select) select.value = room
+    this.suppressRoom = false
+    this.q('#start-ask').classList.add('hidden')
+    this.hooks.startHere(room)
+  }
+
+  private cancelStart(): void {
+    this.pendingRoom = ''
+    this.suppressRoom = true
+    const select = this.root.querySelector('#start-room') as HTMLSelectElement | null
+    if (select) select.value = this.keptRoom
+    this.suppressRoom = false
+    this.q('#start-ask').classList.add('hidden')
+  }
+
+  private fillStartRooms(): void {
+    const select = this.root.querySelector('#start-room')
+    if (!select) return
+    let floor = ''
+    let group: HTMLOptGroupElement | null = null
+    for (const room of START_ROOMS) {
+      if (room.floor !== floor) {
+        floor = room.floor
+        group = document.createElement('optgroup')
+        group.label = floor
+        select.appendChild(group)
+      }
+      const option = document.createElement('option')
+      option.value = room.id
+      option.textContent = room.name
+      group?.appendChild(option)
+    }
+  }
+
   setIntro(title: string, body: string): void {
     const root = this.q('#intro')
     root.classList.remove('hidden')
@@ -288,6 +362,19 @@ export class UI {
     this.q('#found-name').textContent = count > 1 ? `${name} × ${count}` : name
     this.q('#found-art').innerHTML = name ? itemArtwork(name) : ''
     this.q('#found-desc').textContent = description
+    card.classList.remove('is-pop')
+    void card.offsetWidth
+    card.classList.add('is-pop')
+  }
+
+  /** The matching corner key flares once, so a new key is obvious. */
+  pulseKey(id: string): void {
+    const el = this.root.querySelector<HTMLElement>(`#key-marks [data-key="${id}"]`)
+    if (!el) return
+    el.classList.add('on')
+    el.classList.remove('is-fresh')
+    void el.offsetWidth
+    el.classList.add('is-fresh')
   }
 
   audioDebug(text: string, show: boolean): void {
@@ -381,7 +468,16 @@ export class UI {
     this.q('#ex-title').textContent = def?.name ?? ''
     this.q('#ex-body').textContent = def?.text || def?.description || ''
     this.q('#ex-map').innerHTML = mapHtml
-    if (!ask) this.ask(null)
+    const screen = this.q('#examine')
+    if (!ask) {
+      this.ask(null)
+      screen.classList.remove('is-weep')
+    }
+  }
+
+  /** The staff-room question uses the same card, without the folder heading. */
+  weep(on: boolean): void {
+    this.q('#examine').classList.toggle('is-weep', on)
   }
 
   ask(question: { prompt: string; choices: { id: string; label: string }[] } | null, step = 0, total = 3): void {
@@ -392,7 +488,8 @@ export class UI {
     const choices = question.choices.map((choice) =>
       `<button class="text-btn" type="button" data-hall="${choice.id}">${choice.label}</button>`,
     ).join('')
-    box.innerHTML = `<p>Spørgsmål ${step + 1} af ${total}. ${question.prompt}</p>${choices}`
+    const lead = total > 1 ? `Spørgsmål ${step + 1} af ${total}. ` : ''
+    box.innerHTML = `<p>${lead}${question.prompt}</p>${choices}`
   }
 
   keypad(code: string, hint: string, title = 'PENGESKAB'): void {
@@ -467,6 +564,9 @@ const TEMPLATE = `
     <div class="kicker">Vestjylland, 1987</div>
     <h1>SKT. AGNES</h1>
     <p class="tagline">Asylet lukkede. Det gjorde hun ikke.</p>
+    <label class="start-room">Start i
+      <select id="start-room"></select>
+    </label>
     <button class="menu-btn" id="btn-new">Ny kampagne</button>
     <button class="menu-btn" id="btn-continue">Fortsæt</button>
     <button class="menu-btn" id="btn-load">Indlæs spil</button>
@@ -477,13 +577,28 @@ const TEMPLATE = `
     <p class="controls-hint">WASD gå · Shift løb · Ctrl krøb · Mellemrum hop<br>E brug · F lygte · R batteri · Q rosenkrans<br>G smid · I/Tab inventar · Esc pause · F3 ydelse · F4 lyd</p>
   </div>
 </section>
+<div id="start-ask" class="hidden">
+  <div class="card">
+    <p class="kicker">Start</p>
+    <h2 id="start-ask-title">Vil du starte her?</h2>
+    <p id="start-ask-body"></p>
+    <button type="button" class="menu-btn" id="start-yes">Start her</button>
+    <button type="button" class="menu-btn" id="start-no">Annuller</button>
+  </div>
+</div>
 <section id="watch" class="screen hidden">
   <div class="card watch-card">
-    <div class="kicker">Overvågning</div>
+    <div class="watch-bezel" aria-hidden="true">
+      <span class="watch-rec"><i></i>REC</span>
+      <span class="watch-tape">BÅND 04 · KAMERA 1</span>
+    </div>
+    <p class="kicker">Overvågning</p>
     <h2>ER DU KLAR?</h2>
     <p class="note">Er du klar til at se overvågning af ham, der er stukket af og aldrig kan findes?</p>
-    <button class="text-btn" id="btn-watch-yes" type="button">Ja</button>
-    <button class="text-btn" id="btn-watch-no" type="button">Nej</button>
+    <div class="watch-actions">
+      <button class="text-btn" id="btn-watch-yes" type="button">Ja</button>
+      <button class="text-btn" id="btn-watch-no" type="button">Nej</button>
+    </div>
   </div>
 </section>
 <div id="watch-guide" class="watch-guide hidden">
@@ -492,14 +607,18 @@ const TEMPLATE = `
   <div id="watch-count" class="hidden"></div>
 </div>
 <section id="pause" class="screen hidden">
-  <div class="card">
-    <h2>PAUSE</h2>
-    <button class="text-btn" id="btn-resume">Fortsæt</button>
-    <button class="text-btn" id="btn-save">Gem spil</button>
-    <button class="text-btn" id="btn-pause-settings">Indstillinger</button>
-    <button class="text-btn" id="btn-pause-full">Fuldskærm</button>
-    <button class="text-btn" id="btn-restart">Genstart</button>
-    <button class="text-btn" id="btn-menu">Hovedmenu</button>
+  <div class="card pause-card">
+    <p class="kicker">Skt. Agnes</p>
+    <h2>Pause</h2>
+    <p class="note">Spillet står stille. Intet bliver gemt, før du vælger det.</p>
+    <div class="pause-actions">
+      <button class="text-btn" id="btn-resume">Fortsæt</button>
+      <button class="text-btn" id="btn-save">Gem spil</button>
+      <button class="text-btn" id="btn-pause-settings">Indstillinger</button>
+      <button class="text-btn" id="btn-pause-full">Fuldskærm</button>
+      <button class="text-btn" id="btn-restart">Genstart</button>
+      <button class="text-btn" id="btn-menu">Hovedmenu</button>
+    </div>
   </div>
 </section>
 <section id="settings" class="screen hidden">

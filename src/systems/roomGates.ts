@@ -150,20 +150,18 @@ const GATES: Gate[] = [
   },
 ]
 
-/** Every door of a room stays shut until that room's task is done. */
+/** Only the door onward. The door the player came through stays open. */
 const SEALED_DOORS: Record<string, string[]> = {
   reception: ['door_rec_pat'],
-  patientgang: ['door_rec_pat', 'door_pat_op'],
-  operationsstue: ['door_pat_op', 'door_op_slag'],
-  slagterum: ['door_op_slag', 'door_slag_trappe'],
-  personalerum: ['door_obd_pers', 'door_pers_trappe'],
-  obduktion: ['door_lab_obd', 'door_obd_pers'],
-  laboratorium: ['door_arkiv_lab', 'door_lab_obd'],
-  arkiv: ['door_arkiv_lab'],
-  kammer: ['door_obs_kammer', 'door_kammer_trappe'],
-  observation: ['door_kapel_obs', 'door_obs_kammer'],
-  kapel: ['door_kael_kapel', 'door_kapel_obs'],
-  kaeldergang: ['door_kael_kapel'],
+  patientgang: ['door_pat_op'],
+  operationsstue: ['door_op_slag'],
+  slagterum: ['door_slag_trappe'],
+  personalerum: ['door_obd_pers'],
+  obduktion: ['door_lab_obd'],
+  laboratorium: ['door_arkiv_lab'],
+  kammer: ['door_obs_kammer'],
+  observation: ['door_kapel_obs'],
+  kapel: ['door_kael_kapel'],
 }
 
 function gateFor(roomId: string): Gate | undefined {
@@ -211,6 +209,24 @@ export function roomMission(roomId: string, snap: RoomSnap): RoomMission | null 
       text: haveKey ? 'Gå hen til døren.' : 'Tag nøglen i boksen.',
       deny: 'Døren giver sig ikke. Nøglen ligger i boksen.',
       done: haveKey,
+    }
+  }
+  if (roomId === 'personalerum') {
+    const beats = snap.beats ?? []
+    const answered = beats.includes('pers_weep')
+    if (beats.includes('pers_stand') && !beats.includes('pers_again')) {
+      return {
+        id: gate.id,
+        text: beats.includes('pers_talk') ? 'Følg efter ham.' : 'Gå hen og snak med ham.',
+        deny: 'Snak med ham først.',
+        done: false,
+      }
+    }
+    return {
+      id: gate.id,
+      text: answered ? 'Gå hen til døren.' : 'Gå hen til ham i hjørnet.',
+      deny: 'Han sidder stadig i hjørnet.',
+      done: answered,
     }
   }
   if (roomId === 'operationsstue' && !(snap.beats ?? []).includes('op_mission')) {

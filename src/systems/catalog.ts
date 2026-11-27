@@ -322,6 +322,18 @@ Seks journaler mangler, hvis nogen skal tro på det hele.`,
     droppable: true,
     heal: 48,
   },
+  club_id: {
+    id: 'club_id',
+    name: 'Gæstekort',
+    description: 'Et ID til laboratoriet. Vagten vil se det.',
+    kind: 'collectible',
+    stack: 1,
+    droppable: false,
+    text: `LABORATORIET
+GÆST
+
+Kortet er stemplet én gang. Uden det bliver rebet stående.`,
+  },
   blueprint: {
     id: 'blueprint',
     name: 'Bygningsplan',

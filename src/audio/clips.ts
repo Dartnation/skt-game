@@ -8,6 +8,7 @@ export const CLIP_FILES = {
   deep: 'dyb-lyd.mp3',
   bed: 'baggrundslyd-hele-tiden-i-lav.mp3',
   menuBed: 'heard-baggrund.mp3',
+  room2Bed: 'rum2-horror.mp3',
 } as const
 
 export type ClipKey = keyof typeof CLIP_FILES

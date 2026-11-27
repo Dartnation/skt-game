@@ -11,6 +11,7 @@ import { addCinematicArtV3 } from './CinematicArtV3'
 import { addVisualIdentityV4 } from './VisualIdentityV4'
 import { addVisualDetailV5 } from './VisualDetailV5'
 import { mountScannedAssetV5, mountScannedDecorV5, scannedAssetId } from './ScannedAssetsV5'
+import { discoHoles } from './labDisco'
 
 export interface BuiltWorld {
   materials: Materials
@@ -503,6 +504,7 @@ export function buildLevel(scene: THREE.Scene, world: World, photos?: Map<string
 function floorHoles(id: string, world: World) {
   if (id === 'trappe1') return world.stairs.filter((s) => s.id === 'stair_01')
   if (id === 'trappe2') return world.stairs.filter((s) => s.id === 'stair_12')
+  if (id === 'laboratorium') return discoHoles()
   return []
 }
 function ceilingHoles(id: string, world: World) {

@@ -80,6 +80,17 @@ export class ContainerHost {
     return this.states.get(id) ?? null
   }
 
+  /** The visible contents, before they are hidden by a take. */
+  lootObject(id: string): THREE.Object3D | null {
+    const rig = this.rigs.find((item) => item.id === id)
+    if (!rig) return null
+    let found: THREE.Object3D | null = null
+    rig.mover.traverse((obj) => {
+      if (obj.name === 'loot') found = obj
+    })
+    return found
+  }
+
   use(id: string, eye: { x: number; y: number; z: number }, hasItem: (itemId: string) => boolean, canCarry: (itemId: string) => boolean, blockers: AABB[]): ContainerUse {
     const place = CONTAINERS.find((item) => item.spec.id === id)
     if (!place) return { effect: 'unknown', itemId: null, kind: 'drawer', x: 0, y: 0, z: 0 }
